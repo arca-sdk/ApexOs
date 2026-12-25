@@ -402,7 +402,7 @@ export interface FolderUse {
 }
 
 export interface Folder {
-  /** Folder (and share) name. Immutable. */
+  /** Last component of the dataset id. Only unique within its pool. */
   name: string;
   pool: string;
   poolDisplayName: string;
@@ -417,6 +417,7 @@ export interface Folder {
   system: boolean;
   usedBy: FolderUse[];
   shared: boolean;
+  shareName: string | null;
   /** e.g. `smb://192.168.1.20/Photos` */
   smbUrl: string | null;
   /** e.g. `\\192.168.1.20\Photos` */
@@ -1234,6 +1235,7 @@ export interface UnlockFolderRequest {
   key?: string;
 }
 
+// In folder routes :name is the URL-encoded dataset (pool%2FName). A legacy bare name must be unambiguous.
 /** PUT /api/folders/:name/encryption  ChangeKeyModeRequest → TaskStarted */
 export interface ChangeKeyModeRequest {
   mode: Exclude<EncryptionMode, 'none'>;
@@ -1288,7 +1290,7 @@ export interface RecoveryKeyStatus {
 // --- File browser ---
 // Browse and organize the files inside the folders ApexOs lists. Paths are always relative to the
 // folder ('' is the folder itself, segments separated by '/'); the server resolves and checks them.
-// `folder` is a folder name as in GET /api/folders (or `pool/Name` when two pools have the same name).
+// `folder` is the dataset id from GET /api/folders. Bare names work only if unambiguous.
 
 /** `link`: a symbolic link (shown, never opened or followed). `other`: devices, sockets and the like. */
 export type FileEntryType = 'folder' | 'file' | 'link' | 'other';
@@ -1559,6 +1561,7 @@ export interface UpdateDestinationRequest {
 /** POST /api/backups  NewBackupRequest → TaskStarted */
 export interface NewBackupRequest extends BackupOptions {
   destinationId: string;
+  /** Dataset ids from GET /api/folders. */
   folders: string[];
 }
 

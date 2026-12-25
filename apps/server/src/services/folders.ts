@@ -118,6 +118,7 @@ function toFolder(ctx: AppContext, ds: TnDataset, src: FolderSources): Folder {
     system: usedBy.some((u) => u.type === 'location') || RESERVED_FOLDER_NAMES.includes(name) || userProp(ds, FOLDER_PROPERTY) === 'system',
     usedBy,
     shared: Boolean(share?.enabled),
+    shareName: share?.name ?? null,
     smbUrl: share && src.ip ? `smb://${src.ip}/${encodeURIComponent(share.name)}` : null,
     uncPath: share && src.ip ? `\\\\${src.ip}\\${share.name}` : null,
   };
@@ -131,9 +132,17 @@ export async function listFolders(ctx: AppContext): Promise<FoldersResponse> {
   return { folders, reservedNames: RESERVED_FOLDER_NAMES };
 }
 
-export async function getFolder(ctx: AppContext, name: string): Promise<Folder> {
+/** New links use the exact ZFS dataset id. Older clients may send a bare name only if it is unambiguous. */
+export function findFolder(folders: Folder[], ref: string): Folder | undefined {
+  if (ref.includes('/')) return folders.find((f) => f.dataset === ref);
+  const matches = folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase());
+  if (matches.length > 1) throw new UserError('Several folders have this name. Choose the folder on the right pool.', 409, 'AMBIGUOUS_FOLDER');
+  return matches[0];
+}
+
+export async function getFolder(ctx: AppContext, ref: string): Promise<Folder> {
   const { folders } = await listFolders(ctx);
-  const folder = folders.find((f) => f.name.toLowerCase() === name.toLowerCase());
+  const folder = findFolder(folders, ref);
   if (!folder) throw new UserError('Folder not found', 404, 'NOT_FOUND');
   return folder;
 }
@@ -313,6 +322,9 @@ export async function updateFolder(
   const folder = await getFolder(ctx, name);
   const src = await readFolderSources(client);
   const share = src.shares.find((s) => s.path === folder.path);
+  if (!share && src.shares.some((s) => s.name.toLowerCase() === folder.name.toLowerCase())) {
+    throw new UserError('Another folder already uses this share name. Rename that share in TrueNAS first.', 409, 'SHARE_EXISTS');
+  }
 
   if ((folder.quotaBytes ?? 0) !== quota) {
     await step('Updating the storage limit', () => client.call('pool.dataset.update', [folder.dataset, { quota: quota || 0 }]));

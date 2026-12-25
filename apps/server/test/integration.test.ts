@@ -177,6 +177,26 @@ describe('ApexOs against a fresh simulated TrueNAS', () => {
     expect(again.username).toBe('carol');
   });
 
+  it('pins folder edits and deletion to the selected dataset when two pools have the same folder', async () => {
+    const client = ctx.truenas.client();
+    for (const name of ['HDDs/Trips', 'NVMEs/Trips']) {
+      await client.call('pool.dataset.create', [{ name, type: 'FILESYSTEM', share_type: 'SMB' }]);
+    }
+    const second = '/api/folders/NVMEs%2FTrips';
+    const edit = { access: 'private', users: [], quotaBytes: 2 ** 30, timeMachine: false };
+    const confirm = { confirmName: 'Trips' };
+    for (const [method, payload] of [['GET', undefined], ['PUT', edit], ['DELETE', confirm]] as const) {
+      expect(await call(method, '/api/folders/trips', payload)).toMatchObject({ status: 409, body: { error: { code: 'AMBIGUOUS_FOLDER' } } });
+    }
+    expect((await call('GET', '/api/folders/nvmes%2FTrips')).status).toBe(404);
+    await finished(await ok<{ task: Task }>('PUT', second, edit));
+    expect(await ok('GET', second)).toMatchObject({ dataset: 'NVMEs/Trips', shared: true, quotaBytes: 2 ** 30 });
+    expect(await ok('GET', '/api/folders/HDDs%2FTrips')).toMatchObject({ dataset: 'HDDs/Trips', shared: false, quotaBytes: null });
+    await finished(await ok<{ task: Task }>('DELETE', second, confirm));
+    expect((await call('DELETE', second, confirm)).status).toBe(404);
+    expect(await ok('GET', '/api/folders/trips')).toMatchObject({ dataset: 'HDDs/Trips' });
+  });
+
   it('rejects invalid folders', async () => {
     const res = await call<{ error: { fields?: Record<string, string> } }>('POST', '/api/folders', {
       name: 'bad/name',

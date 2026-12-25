@@ -640,9 +640,14 @@ export async function startConversion(ctx: AppContext, name: string, req: StartC
   return launchConversion(ctx, folder.dataset, req.mode === 'passphrase' ? req.passphrase : undefined);
 }
 
+async function conversionFor(ctx: AppContext, ref: string): Promise<ConversionRecord | undefined> {
+  // During a swap the original dataset can temporarily be absent.
+  const dataset = ref.includes('/') ? ref : (await getFolder(ctx, ref)).dataset;
+  return stored(ctx).conversions?.[dataset];
+}
+
 export async function retryConversion(ctx: AppContext, name: string, passphrase: string | undefined): Promise<Task> {
-  const folder = await getFolder(ctx, name).catch(() => null);
-  const record = Object.values(stored(ctx).conversions ?? {}).find((r) => r.folder.toLowerCase() === name.toLowerCase() || r.dataset === folder?.dataset);
+  const record = await conversionFor(ctx, name);
   if (!record || record.status === 'done') throw new UserError('There is nothing to retry for this folder.', 409, 'NOTHING_TO_RETRY');
   if (record.taskId && ctx.tasks.get(record.taskId)?.status === 'running') throw new UserError('Encryption is still being turned on for this folder.', 409, 'BUSY');
   if (passphrase !== undefined && passphrase !== '') validatePassphrase(passphrase);
@@ -715,7 +720,7 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
     if (!record.switched) {
       await step('Checking space and usage', async () => {
         if (record.renamedOriginal) return;
-        const plan = await checkConversion(ctx, record.folder, { ownRun: true }).catch((err) => {
+        const plan = await checkConversion(ctx, record.dataset, { ownRun: true }).catch((err) => {
           throw new UserError(`The folder couldn’t be checked: ${errorMessage(err)}`, 409, 'CHECK_FAILED');
         });
         if (!plan.allowed) throw new UserError(plan.blockers.map((b) => b.message).join(' '), 409, 'CANNOT_CONVERT');
@@ -904,7 +909,7 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
 }
 
 export async function discardConversion(ctx: AppContext, name: string): Promise<Task> {
-  const record = Object.values(stored(ctx).conversions ?? {}).find((r) => r.folder.toLowerCase() === name.toLowerCase());
+  const record = await conversionFor(ctx, name);
   if (!record || record.status === 'done') throw new UserError('There is no attempt to discard for this folder.', 409, 'NOTHING_TO_DISCARD');
   if (record.renamedOriginal || record.switched) {
     throw new UserError('The encrypted copy has already replaced the folder, so the attempt can only be finished. Use Retry.', 409, 'ALREADY_SWITCHED');

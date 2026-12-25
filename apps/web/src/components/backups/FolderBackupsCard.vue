@@ -71,7 +71,7 @@ async function runNow(id: string) {
         <template v-if="!data.destinations.length">Add one of your other servers under Backups to keep a copy there.</template>
       </p>
       <p v-if="actionError" class="small" style="color: var(--err)">{{ actionError }}</p>
-      <RouterLink class="small" :to="mine.length ? '/backups' : { path: '/backups', query: { backup: folder.name } }">
+      <RouterLink class="small" :to="mine.length ? '/backups' : { path: '/backups', query: { backup: folder.dataset } }">
         {{ mine.length ? 'Manage backups' : data.destinations.length ? 'Back up this folder' : 'Set up backups' }}
       </RouterLink>
     </template>

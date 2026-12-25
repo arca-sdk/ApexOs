@@ -40,7 +40,7 @@ function submit() {
     body.currentPassphrase = form.current;
   }
   if (Object.keys(errors).length) return;
-  void runner.start(api.put<TaskStarted>(`/folders/${encodeURIComponent(props.folder.name)}/encryption`, body));
+  void runner.start(api.put<TaskStarted>(`/folders/${encodeURIComponent(props.folder.dataset)}/encryption`, body));
 }
 
 const title = computed(() => (target.value === 'passphrase' ? `Use a passphrase for ${props.folder.name}` : `Use an automatic key for ${props.folder.name}`));

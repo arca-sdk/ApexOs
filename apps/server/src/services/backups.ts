@@ -46,7 +46,7 @@ import { errorMessage } from '../lib/tasks.ts';
 import { foldernameFormat } from '../lib/validators.ts';
 import { dateToIso, formatBytes, GiB, propNumber } from '../truenas/helpers.ts';
 import type { TnDataset, TnDate, TnPool } from '../truenas/types.ts';
-import { createFolder, getFolder, listFolders } from './folders.ts';
+import { createFolder, findFolder, getFolder, listFolders } from './folders.ts';
 import { addNotice } from './notifications.ts';
 import { isSupportedVersion } from './system.ts';
 
@@ -825,7 +825,7 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
   const datasets = await folderDatasets(ctx);
   const jobs = ctx.store.get().backups.jobs;
   const picked: FolderInfo[] = names.map((name) => {
-    const f = folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    const f = findFolder(folders, name);
     if (!f) throw new UserError(`There’s no folder called ${name}.`, 400, 'VALIDATION', { folders: `Unknown folder ${name}` });
     if (jobs.some((j) => j.destinationId === d.id && j.dataset === f.dataset)) {
       throw new UserError(`${f.name} is already backed up to ${d.name}.`, 409, 'ALREADY_BACKED_UP', { folders: `${f.name} is already backed up there` });
@@ -833,6 +833,10 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
     const ds = datasets.get(f.dataset);
     return { name: f.name, dataset: f.dataset, usedBytes: f.usedBytes, encrypted: !!ds?.encrypted };
   });
+  // The receiving server names copies after the folder, even for folders from different pools.
+  if (new Set(picked.map((f) => slug(f.name, 80))).size !== picked.length) {
+    throw new UserError('Choose one folder per backup name for this destination.', 409, 'COPY_EXISTS');
+  }
   if (d.encryptedOnly) {
     const plain = picked.filter((f) => !f.encrypted);
     if (plain.length) {
@@ -1225,7 +1229,7 @@ export function startRestore(
           report(100, 'The folder is encrypted and still locked. Unlock it, then share it from Folders.');
           return;
         }
-        const original = info.originalExists ? await getFolder(ctx, rec.folder).catch(() => null) : null;
+        const original = info.originalExists ? await getFolder(ctx, rec.dataset).catch(() => null) : null;
         await createFolder(ctx, {
           name,
           pool: req.pool,
@@ -1241,7 +1245,7 @@ export function startRestore(
         message: locked
           ? `The copy from ${dest.name} is in ${name}. It’s encrypted and still locked: unlock it with the folder’s ${info.keyFormat ?? 'key'}, then share it.`
           : `The copy from ${dest.name} is in the new folder ${name}.`,
-        link: `/folders?folder=${encodeURIComponent(name)}`,
+        link: `/folders?folder=${encodeURIComponent(target)}`,
       });
       ctx.bus.changed('folders');
     },

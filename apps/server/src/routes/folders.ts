@@ -40,7 +40,7 @@ export async function folderRoutes(app: FastifyInstance, ctx: AppContext): Promi
       throw new UserError('Time Machine folders must be private.', 400, 'VALIDATION', { timeMachine: 'Make the folder private first' });
     }
     const task = ctx.tasks.start({ type: 'folder-update', title: `Updating folder ${name}`, ref: name }, (t) =>
-      updateFolder(ctx, name, body, (step, fn) => t.step(step, fn)),
+      updateFolder(ctx, folder.dataset, body, (step, fn) => t.step(step, fn)),
     );
     return { task };
   });
@@ -54,7 +54,7 @@ export async function folderRoutes(app: FastifyInstance, ctx: AppContext): Promi
     assertNotConverting(ctx, folder);
     assertFolderNotMoving(ctx, folder.dataset);
     const task = ctx.tasks.start({ type: 'folder-delete', title: `Deleting folder ${name}`, ref: name }, async () => {
-      await deleteFolder(ctx, name, confirmName);
+      await deleteFolder(ctx, folder.dataset, confirmName);
       await afterFolderDeleted(ctx, folder.dataset);
     });
     return { task };

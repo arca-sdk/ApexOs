@@ -37,7 +37,7 @@ const icon = computed(() => {
       <component :is="icon" v-else :size="20" class="state-icon" :class="s.state" aria-hidden="true" />
       <div class="stack grow" style="--gap: 2px">
         <h3 :id="`bk-${backup.id}`" class="title">
-          <RouterLink v-if="backup.folderExists" :to="{ path: '/folders', query: { folder: backup.folder } }">{{ backup.folder }}</RouterLink>
+          <RouterLink v-if="backup.folderExists" :to="{ path: '/folders', query: { folder: backup.dataset } }">{{ backup.folder }}</RouterLink>
           <span v-else>{{ backup.folder }}</span>
           <span class="muted to"> to {{ backup.destinationName }}</span>
         </h3>

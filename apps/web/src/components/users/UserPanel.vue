@@ -11,8 +11,9 @@ const emit = defineEmits<{ close: []; edit: []; delete: [] }>();
 
 const rows = computed(() =>
   props.user.folders.map((f) => {
-    const folder = props.folders.find((x) => x.name.toLowerCase() === f.name.toLowerCase());
-    return { ...f, public: folder?.access === 'public', pool: folder?.poolDisplayName ?? null };
+    // These are SMB share names. An imported folder can have the same name on a different pool.
+    const folder = props.folders.find((x) => x.shareName === f.name);
+    return { ...f, public: folder?.access === 'public', dataset: folder?.dataset };
   }),
 );
 const privateRows = computed(() => rows.value.filter((r) => !r.public));
@@ -31,7 +32,8 @@ const publicRows = computed(() => rows.value.filter((r) => r.public));
       <ul v-if="privateRows.length" class="list">
         <li v-for="r in privateRows" :key="r.name" class="row" style="--gap: 10px">
           <FolderIcon :size="16" class="muted" />
-          <RouterLink :to="{ path: '/folders', query: { folder: r.name } }">{{ r.name }}</RouterLink>
+          <RouterLink v-if="r.dataset" :to="{ path: '/folders', query: { folder: r.dataset } }">{{ r.name }}</RouterLink>
+          <span v-else>{{ r.name }}</span>
           <span class="spacer" />
           <span class="badge" :class="r.level === 'full' ? 'ok' : ''">{{ LEVEL_LABELS[r.level] }}</span>
         </li>
@@ -45,7 +47,8 @@ const publicRows = computed(() => rows.value.filter((r) => r.public));
       <ul class="list">
         <li v-for="r in publicRows" :key="r.name" class="row" style="--gap: 10px">
           <Globe :size="16" class="muted" />
-          <RouterLink :to="{ path: '/folders', query: { folder: r.name } }">{{ r.name }}</RouterLink>
+          <RouterLink v-if="r.dataset" :to="{ path: '/folders', query: { folder: r.dataset } }">{{ r.name }}</RouterLink>
+          <span v-else>{{ r.name }}</span>
           <span class="spacer" />
           <span class="badge info">{{ LEVEL_LABELS[r.level] }}</span>
         </li>

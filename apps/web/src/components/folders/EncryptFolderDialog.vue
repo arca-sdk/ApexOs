@@ -27,7 +27,7 @@ async function load() {
   loading.value = true;
   loadError.value = null;
   try {
-    check.value = await api.get<ConversionCheck>(`/folders/${encodeURIComponent(props.folder.name)}/encryption/convert`);
+    check.value = await api.get<ConversionCheck>(`/folders/${encodeURIComponent(props.folder.dataset)}/encryption/convert`);
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -57,7 +57,7 @@ async function start() {
   busy.value = true;
   try {
     const body: StartConversionRequest = { mode: form.mode, keepOriginal: form.keepOriginal, ...(form.mode === 'passphrase' ? { passphrase: form.passphrase } : {}) };
-    const { task: t } = await api.post<TaskStarted>(`/folders/${encodeURIComponent(props.folder.name)}/encryption/convert`, body);
+    const { task: t } = await api.post<TaskStarted>(`/folders/${encodeURIComponent(props.folder.dataset)}/encryption/convert`, body);
     form.passphrase = form.again = '';
     startedTask.value = t;
     emit('started');
