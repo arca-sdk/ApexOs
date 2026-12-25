@@ -948,11 +948,12 @@ function pruneSnapshots(mock: Mock, now: number, task?: SnapshotTaskState): void
   for (const { fields, state: status } of state.replications) {
     if (fields.enabled === false || fields.hold_pending_snapshots !== true) continue;
     const eligible = eligibleMatcher(mock, fields);
+    const exclude = (fields.exclude as string[] | null | undefined) ?? [];
     const last = typeof status.last_snapshot === 'string' ? status.last_snapshot.split('@')[1] : undefined;
     for (const id of fields.source_datasets as string[]) {
       const source = getDataset(state, id);
       if (!source) continue;
-      for (const ds of treeOf(state, source, fields.recursive === true, fields.exclude as string[])) {
+      for (const ds of treeOf(state, source, fields.recursive === true, exclude)) {
         const snaps = snapshotsOf(state, ds.id).filter((s) => eligible(s.name));
         const start = last ? snaps.findIndex((s) => s.name === last) : 0;
         for (const held of snaps.slice(Math.max(0, start))) expired.delete(held);

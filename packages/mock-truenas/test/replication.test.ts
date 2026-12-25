@@ -197,20 +197,26 @@ describe('replication between two simulators', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const p = await pair();
-      const { repl } = await pushTask(p, 'Photos', { auto: false });
-      const dataset = 'HDDs/Photos';
+      const { repl } = await pushTask(p, 'Documents', { auto: false, exclude: null });
+      const dataset = 'HDDs/Documents';
+      const child = `${dataset}/Scans`;
       const first = 'apexosbk-b-20261201-023000';
       const second = 'apexosbk-b-20261202-023000';
       for (const name of [first, second, 'unrelated']) {
         await p.ca.call('pool.snapshot.create', [{ dataset, name }]);
         p.a.state.snapshots.at(-1)!.removeAt = Date.now() - 1;
       }
-      const names = () => p.a.state.snapshots.filter((s) => s.dataset === dataset).map((s) => s.name);
+      await p.ca.call('pool.snapshot.create', [{ dataset: child, name: first }]);
+      p.a.state.snapshots.at(-1)!.removeAt = Date.now() - 1;
+      const names = (id = dataset) => p.a.state.snapshots.filter((s) => s.dataset === id).map((s) => s.name);
       vi.advanceTimersByTime(15_000);
       expect(names()).toEqual([first, second]);
+      expect(names(child)).toEqual([first]);
+      await p.ca.call('replication.update', [repl.id, { exclude: [child] }]);
       await p.ca.job('replication.run', [repl.id]);
       vi.advanceTimersByTime(15_000);
       expect(names()).toEqual([second]);
+      expect(names(child)).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
