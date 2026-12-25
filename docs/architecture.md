@@ -118,14 +118,17 @@ Each component must be inside the ZFS control directory. Paths through links, ch
 other mounts are rejected. Ordinary file operations still reject any user-supplied `.zfs` segment.
 
 The opt-in non-recursive `pool.snapshottask` uses the reserved naming schema
-`apexos-versions-%Y%m%d-%H%M%S`. The first and on-demand snapshots use that same schema.
-Only the matching task on the selected dataset is managed. Changes and removal request
-`fixate_removal_date` to preserve expiry dates. Backup and external snapshots remain under
-their own retention policies.
+`apexos-versions-%Y%m%d-%H%M%S`. TrueNAS matches both name and schedule when expiring
+versions. Each immediate capture gets a unique schema and a temporary disabled task matching
+any minute. Removing that task with `fixate_removal_date` gives the snapshot its own expiration
+using the chosen lifetime. Changes to the regular schedule also request fixed removal dates.
+Backup and external snapshots remain under their own retention policies.
 
 A `files-restore` task copies the saved item into a temporary path at the live dataset root with
-`cp -a -n --one-file-system`. It checks the copy and destination, then publishes it using
-`mv -n -T` and verifies the inode. A concurrent name collision fails without merging directories
+`cp -a -n --one-file-system`. The helper enters the destination directory, checks its physical
+path and device/inode identity, then runs `mv -n -T` with a single relative destination name.
+The helper needs permission to traverse the destination. Only the rename runs with sudo in this
+step. ApexOs verifies the resulting inode. A concurrent name collision fails without merging directories
 or overwriting files. No dataset rollback is performed.
 
 ## Security notes

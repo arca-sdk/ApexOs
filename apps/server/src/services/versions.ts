@@ -3,7 +3,6 @@
  * always from an unlocked live folder and a snapshot confirmed on that exact dataset.
  */
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { FileListing, FileVersions, RestoreVersionRequest, Task, VersionSchedule } from '@apexos/api-types';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import type { AppContext } from '../app.ts';
@@ -36,6 +35,8 @@ interface SnapshotTask {
   naming_schema: string;
   recursive: boolean;
   enabled: boolean;
+  lifetime_value: number;
+  lifetime_unit: string;
   schedule: { hour: string };
   state?: { state: string; error?: string };
 }
@@ -106,15 +107,22 @@ function assertIdle(ctx: AppContext, folder: FolderRoot): void {
 // Two simultaneous enables must not create duplicate TrueNAS schedules.
 const changing = new Set<string>();
 
-/** Snapshot names have second precision. Two saves in one second must capture two different states. */
-async function saveNow(client: TrueNasClient, dataset: string): Promise<void> {
-  const take = () => client.call('pool.snapshot.create', [{ dataset, naming_schema: VERSION_SCHEMA, recursive: false }]);
+/**
+ * TrueNAS only retains scheduled snapshots whose names match both schema and cron time. Give this
+ * capture its own disabled, all-minutes task. Removing it with fixate_removal_date asks TrueNAS to
+ * persist the expiry on this snapshot and register it with the retention service.
+ */
+async function saveNow(client: TrueNasClient, task: SnapshotTask): Promise<void> {
+  const { dataset, lifetime_value, lifetime_unit } = task;
+  const naming_schema = `apexos-versions-now-${randomUUID().slice(0, 8)}-%Y%m%d-%H%M%S`;
+  const once = await client.call<{ id: number }>('pool.snapshottask.create', [{
+    dataset, naming_schema, recursive: false, enabled: false, lifetime_value, lifetime_unit,
+    schedule: { minute: '*', hour: '*', dom: '*', month: '*', dow: '*' },
+  }]);
   try {
-    await take();
-  } catch (err) {
-    if (!/already exists/i.test(errorMessage(err))) throw err;
-    await delay(1000);
-    await take();
+    await client.call('pool.snapshot.create', [{ dataset, naming_schema, recursive: false }]);
+  } finally {
+    await client.call('pool.snapshottask.delete', [once.id, { fixate_removal_date: true }]);
   }
 }
 
@@ -130,8 +138,10 @@ export async function changeVersions(ctx: AppContext, ref: string, choice: Versi
     if (choice === 'off') {
       if (task) await client.call('pool.snapshottask.delete', [task.id, { fixate_removal_date: true }]);
     } else {
+      let active: SnapshotTask;
       if (choice === 'now') {
         if (!task?.enabled) throw new UserError('Turn on automatic versions before saving a version.', 409, 'SCHEDULE_OFF');
+        active = task;
       } else {
         const settings = {
           enabled: true,
@@ -139,13 +149,13 @@ export async function changeVersions(ctx: AppContext, ref: string, choice: Versi
           lifetime_unit: 'DAY',
           schedule: { minute: '0', hour: choice === 'hourly' ? '*' : '2', dom: '*', month: '*', dow: '*' },
         };
-        if (task) await client.call('pool.snapshottask.update', [task.id, { ...settings, fixate_removal_date: true }]);
-        else await client.call('pool.snapshottask.create', [{ dataset, recursive: false, naming_schema: VERSION_SCHEMA, allow_empty: true, ...settings }]);
+        active = task
+          ? await client.call<SnapshotTask>('pool.snapshottask.update', [task.id, { ...settings, fixate_removal_date: true }])
+          : await client.call<SnapshotTask>('pool.snapshottask.create', [{ dataset, recursive: false, naming_schema: VERSION_SCHEMA, allow_empty: true, ...settings }]);
       }
-      // Use the schedule's schema so the same retention applies to the first and on-demand versions.
       if (choice === 'now' || !task?.enabled) {
         try {
-          await saveNow(client, dataset);
+          await saveNow(client, active);
         } catch (err) {
           throw new UserError(`Automatic versions are on, but saving this version failed. ${errorMessage(err)}`, 502, 'SNAPSHOT_FAILED');
         }
@@ -227,7 +237,7 @@ export async function restoreVersion(ctx: AppContext, req: RestoreVersionRequest
       t.progress(95, 'Checking the restored copy…');
       const current = await locateDirectory(client, folder, destination);
       if (current.stat.inode !== dir.stat.inode || current.stat.dev !== dir.stat.dev) throw new Error('The destination changed during the restore.');
-      await ctx.host.runChecked('mv', ['-n', '-T', '--', stage, target]);
+      await ctx.host.runChecked('mv', ['-n', '-T', '--', stage, target], { moveInto: dir.stat });
       const after = await statOrNull(client, target);
       if (after?.inode !== copy.inode || after.dev !== copy.dev || (await statOrNull(client, stage))) {
         throw new Error('The destination changed during the restore. Refresh and try again.');

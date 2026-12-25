@@ -922,7 +922,9 @@ function retainRemovalDates(state: MockState, task: SnapshotTaskState): void {
   const lifetime = task.lifetime_value * UNIT_MS[task.lifetime_unit]!;
   for (const ds of treeOf(state, root, task.recursive, task.exclude)) {
     for (const s of snapshotsOf(state, ds.id)) {
-      if (names.test(s.name)) s.removeAt ??= s.createdAt + lifetime;
+      if (names.test(s.name) && scheduleMatches(task.schedule, localTime(s.createdAt, state.system.timezone))) {
+        s.removeAt ??= s.createdAt + lifetime;
+      }
     }
   }
 }
@@ -939,7 +941,7 @@ function pruneSnapshots(mock: Mock, t: SnapshotTaskState, now: number): void {
   );
   const doomed: SnapshotState[] = [];
   for (const d of treeOf(state, root, t.recursive, t.exclude)) {
-    const snaps = snapshotsOf(state, d.id).filter((s) => re.test(s.name));
+    const snaps = snapshotsOf(state, d.id).filter((s) => s.removeAt !== undefined || re.test(s.name));
     let keepFrom = Infinity;
     for (const r of holders) {
       const last = typeof r.state.last_snapshot === 'string' ? r.state.last_snapshot.split('@')[1] : undefined;

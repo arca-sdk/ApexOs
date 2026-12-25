@@ -13,6 +13,7 @@
  * Safety: callers pass an argv array; every argument is validated (no NUL/newline) and single-quoted,
  * and only allow-listed absolute binary paths are ever invoked, so arguments can never become shell syntax.
  */
+import { posix } from 'node:path';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import type { TrueNasManager } from './truenas.ts';
 
@@ -27,6 +28,12 @@ export const ALLOWED_BINARIES = {
 } as const;
 
 export type HostBinary = keyof typeof ALLOWED_BINARIES;
+
+interface HostOptions {
+  timeoutMs?: number;
+  /** For a no-clobber rename, pin and verify the target directory inside the host job. */
+  moveInto?: { dev: number; inode: number };
+}
 
 export interface HostResult {
   /** Combined stdout and stderr of the command. */
@@ -55,11 +62,24 @@ export function shellQuote(arg: string): string {
 }
 
 /** The single shell line run by cron: markers around the command so its output and exit status can be found in the log. */
-export function buildCommandLine(binary: HostBinary, args: string[]): string {
+export function buildCommandLine(binary: HostBinary, args: string[], moveInto?: HostOptions['moveInto']): string {
   const path = ALLOWED_BINARIES[binary];
   if (!path) throw new HostCommandError(`Binary ${binary} is not allowed`);
+  let guard = '';
+  if (moveInto) {
+    const target = args.at(-1) ?? '';
+    if (binary !== 'mv' || args.length !== 5 || args.slice(0, 3).join(' ') !== '-n -T --' || !posix.isAbsolute(target)) {
+      throw new HostCommandError('A pinned move requires a single absolute target');
+    }
+    // The working directory stays bound to the directory we checked even if its ancestors change.
+    // Only mv runs with sudo. It receives a single relative name, never the mutable destination path.
+    const dir = shellQuote(posix.dirname(target));
+    const identity = shellQuote(`${moveInto.dev}:${moveInto.inode}`);
+    guard = `cd -P ${dir} && [ "$(pwd -P)" = ${dir} ] && [ "$(/usr/bin/stat -c %d:%i .)" = ${identity} ] && `;
+    args = [...args.slice(0, -1), `./${posix.basename(target)}`];
+  }
   const quoted = args.map(shellQuote).join(' ');
-  return `echo ${BEGIN}; sudo -n ${path}${quoted ? ` ${quoted}` : ''} 2>&1; echo ${END} $?`;
+  return `echo ${BEGIN}; ${guard}sudo -n ${path}${quoted ? ` ${quoted}` : ''} 2>&1; echo ${END} $?`;
 }
 
 /** Extracts the command's output and exit status from a cron job log. */
@@ -80,18 +100,19 @@ export class HostCommands {
   constructor(private readonly truenas: TrueNasManager) {}
 
   /** Runs one allow-listed binary on the host. Runs are serialized. */
-  run(binary: HostBinary, args: string[], opts: { timeoutMs?: number } = {}): Promise<HostResult> {
-    const line = buildCommandLine(binary, args);
+  run(binary: HostBinary, args: string[], opts: HostOptions = {}): Promise<HostResult> {
+    const line = buildCommandLine(binary, args, opts.moveInto);
     const next = this.queue.then(() => this.execute(line, opts.timeoutMs ?? 120_000));
     this.queue = next.catch(() => undefined);
     return next;
   }
 
   /** Like `run`, but throws when the command exits non-zero. */
-  async runChecked(binary: HostBinary, args: string[], opts: { timeoutMs?: number } = {}): Promise<string> {
+  async runChecked(binary: HostBinary, args: string[], opts: HostOptions = {}): Promise<string> {
     const result = await this.run(binary, args, opts);
     if (result.code !== 0) {
       const detail = result.output.trim().split('\n').slice(-3).join(' ');
+      if (opts.moveInto && !detail) throw new HostCommandError('The destination changed or is inaccessible. Refresh and try again.', result);
       throw new HostCommandError(`${binary} failed (exit ${result.code})${detail ? `: ${detail}` : ''}`, result);
     }
     return result.output;

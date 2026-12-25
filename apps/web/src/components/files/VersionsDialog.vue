@@ -72,6 +72,8 @@ async function refresh(action: 'load' | 'apply' | 'save' = 'load') {
     if (action !== 'load' || !selected.value) version.value = data.versions[0]?.name ?? '';
     if (version.value) await browse(path.value);
   } catch (e) {
+    // A schedule can be saved even if taking the first snapshot failed.
+    if (action === 'apply') await refresh('load');
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     busy.value = false;

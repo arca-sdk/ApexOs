@@ -593,6 +593,8 @@ describe('previous versions', () => {
     expect(await refused('PUT', url, { folder, schedule: 'invalid' })).toMatchObject({ code: 'VALIDATION' });
     const first = await ok<FileVersions>('PUT', url, { folder, schedule: 'daily' });
     expect(first).toMatchObject({ schedule: 'daily', versions: [{ source: 'versions', createdAt: expect.any(String) }, { source: 'backup' }] });
+    const initial = mock.state.snapshots.find((s) => s.name === first.versions[0]!.name)!;
+    expect(initial.removeAt).toBe(initial.createdAt + 30 * 86400_000);
     const task = mock.state.snapshotTasks.find((t) => t.dataset === folder && t.id !== backup.id)!;
     expect(task).toMatchObject({ lifetime_value: 30, lifetime_unit: 'DAY', recursive: false, enabled: true, schedule: { hour: '2' } });
     await ok('PUT', url, { folder, schedule: 'hourly' });
@@ -607,6 +609,8 @@ describe('previous versions', () => {
     expect(pruned.versions[0]!.name).not.toBe(first.versions[0]!.name);
     expect(pruned.versions[1]).toEqual(first.versions[1]);
     expect(await ok<FileVersions>('POST', url, { folder })).toMatchObject({ schedule: 'hourly', versions: [{ source: 'versions' }, { source: 'versions' }, { source: 'backup' }] });
+    const manual = mock.state.snapshots.at(-1)!;
+    expect(manual.removeAt).toBe(manual.createdAt + 7 * 86400_000);
     const off = await ok<FileVersions>('PUT', url, { folder, schedule: 'off' });
     expect(off.schedule).toBe('off');
     expect(off.versions).toHaveLength(3);
@@ -669,7 +673,9 @@ describe('previous versions', () => {
     expect(await refused('PUT', url, { folder: privateRoot, schedule: 'daily' })).toMatchObject({ code: 'NOT_FOUND' });
     await ok('PUT', url, { folder: personal, schedule: 'hourly' });
     expect(mock.state.snapshotTasks.some((t) => t.dataset === personal)).toBe(true);
-    await done(await ok('DELETE', '/api/folders/TempVersions', { confirmName: 'TempVersions' }));
+    const deleting = await ok<{ task: Task }>('DELETE', '/api/folders/tempversions', { confirmName: 'TempVersions' });
+    expect(deleting.task.ref).toBe('TempVersions');
+    await done(deleting);
     expect(mock.state.snapshotTasks.some((t) => t.dataset === personal)).toBe(false);
     expect(mock.state.snapshots.some((s) => s.dataset === personal)).toBe(false);
   });

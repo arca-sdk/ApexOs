@@ -54,7 +54,7 @@ export async function folderRoutes(app: FastifyInstance, ctx: AppContext): Promi
     if (ctx.tasks.findRunning('files-restore', folder.name)) throw new UserError('Wait for the restore to finish first.', 409, 'BUSY');
     assertNotConverting(ctx, folder);
     assertFolderNotMoving(ctx, folder.dataset);
-    const task = ctx.tasks.start({ type: 'folder-delete', title: `Deleting folder ${name}`, ref: name }, async () => {
+    const task = ctx.tasks.start({ type: 'folder-delete', title: `Deleting folder ${folder.name}`, ref: folder.name }, async () => {
       await deleteFolder(ctx, folder.dataset, confirmName);
       await afterFolderDeleted(ctx, folder.dataset);
     });
