@@ -17,7 +17,7 @@ import { expandString, expandValue, parseSpec, presentQuestions, resolveAnswers,
 import { errorMessage, type TaskContext } from '../lib/tasks.ts';
 import { forgetDatabases, type AppDatabase, type InstalledAppRecord } from '../lib/store.ts';
 import type { TnApp, TnCatalogApp, TnDataset, TnDockerConfig, TnDockerStatus, TnGpuChoice, TnGpuValues, TnSystemInfo } from '../truenas/types.ts';
-import { databaseQuestions, prepareDatabase, retainDatabase } from './app-databases.ts';
+import { DATABASE_ID, databaseQuestions, prepareDatabase, retainDatabase } from './app-databases.ts';
 import { assertAppsNotMoving } from './apps-pool.ts';
 import { getDataset } from './datasets.ts';
 import { catalogAppUsesGpus, gpuAppValues, gpuEnabled, gpuValues, readGpus, readGpusCached } from './gpus.ts';
@@ -265,10 +265,12 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
         const path = String(expandString(dir.path, mctx));
         const dataset = path.replace(/^\/mnt\//, '');
         const existing = await getDataset(client, dataset);
+        const db = dir.snapshot?.id === 'postgres' ? await prepareDatabase(ctx, app.name, dataset, existing, values, req.answers ?? {}) : undefined;
         if (!existing) {
-          await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS', create_ancestors: true }]);
-        }
-        if (dir.snapshot?.id === 'postgres') recovered = await prepareDatabase(ctx, app.name, dataset, existing, values, req.answers ?? {});
+          // Create and tag together so a failed preparation never leaves an unmarked database.
+          const user_properties = db ? [{ key: DATABASE_ID, value: db.id }] : undefined;
+          await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS', create_ancestors: true, user_properties }]);
+        } else if (db) recovered = { dataset, db };
         const owner = dir.owner;
         if (owner && owner.user !== 'apps') {
           await client.job('filesystem.chown', [{ path, user: owner.user, group: owner.group ?? owner.user, options: { recursive: false } }]);

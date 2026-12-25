@@ -271,6 +271,8 @@ describe('ApexOs against a fresh simulated TrueNAS', () => {
   it('asks for original credentials when the database at a known path was replaced', async () => {
     const client = ctx.truenas.client();
     const install = (answers = {}) => ok<{ task: Task }>('POST', '/api/apps/install', { catalogApp: 'immich', train: 'community', answers }).then(finished);
+    // Invalid preparation must not leave an untagged dataset that asks for a recovery password.
+    await expect(install({ db_password: '****' })).rejects.toThrow(/valid database password/);
     await install({ db_password: 'originalPassword' });
     const dataset = ctx.store.get().apps.immich!.directories.find((d) => d.snapshotId === 'postgres')!.dataset;
     await finished(await ok<{ task: Task }>('DELETE', '/api/apps/immich', {}));

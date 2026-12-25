@@ -8,7 +8,7 @@ import type { TnDataset } from '../truenas/types.ts';
 import { getDataset } from './datasets.ts';
 
 // Only the opaque ID travels with the dataset. Never put credentials in ZFS properties or catalog responses.
-const DATABASE_ID = 'apexos:database-id';
+export const DATABASE_ID = 'apexos:database-id';
 
 function section(app: string): string {
   return app === 'paperless-ngx' ? 'paperless' : app;
@@ -44,7 +44,6 @@ async function markDatabase(ctx: AppContext, dataset: string, db: AppDatabase): 
 }
 
 async function remember(ctx: AppContext, dataset: string, db: AppDatabase): Promise<void> {
-  await markDatabase(ctx, dataset, db);
   await ctx.store.update((s) => {
     (s.appDatabases ??= {})[dataset] = db;
   });
@@ -58,7 +57,7 @@ export async function prepareDatabase(
   existing: TnDataset | null,
   values: Record<string, unknown>,
   answers: Record<string, unknown>,
-): Promise<{ dataset: string; db: AppDatabase } | undefined> {
+): Promise<AppDatabase | undefined> {
   const config = values[section(app)] as Record<string, unknown> | undefined;
   if (!config || typeof config.db_password !== 'string') throw new UserError('The install script has no database password setting.', 400, 'SCRIPT_ERROR');
   const saved = existing && savedDatabase(ctx, app, existing);
@@ -77,7 +76,7 @@ export async function prepareDatabase(
   }
   config.db_password = db.password;
   if (db.secretKey) config.secret_key = db.secretKey;
-  if (existing && !saved) return { dataset, db };
+  if (!saved) return db;
 }
 
 /** Capture credentials for installations made before ApexOs tracked them, before app.delete loses the config. */
@@ -97,6 +96,8 @@ export async function retainDatabase(ctx: AppContext, name: string, record: Inst
     throw new UserError('ApexOs couldn’t verify the database settings. The app is still installed. Check its database path and credentials in TrueNAS.', 409, 'DATABASE_CREDENTIALS');
   }
   if (keys && (!saved || saved.password !== keys.password || saved.secretKey !== keys.secretKey)) {
-    await remember(ctx, ds.id, { id: randomUUID(), app, ...keys });
+    const db = { id: randomUUID(), app, ...keys };
+    await markDatabase(ctx, ds.id, db);
+    await remember(ctx, ds.id, db);
   }
 }
