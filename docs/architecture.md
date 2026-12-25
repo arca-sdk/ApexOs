@@ -45,13 +45,14 @@ copying or deleting files. For these, `apps/server/src/lib/host.ts` uses public 
 
 1. A hidden service account, `apexos_helper` (no password, no shell, no SMB), may `sudo` exactly
    `/usr/sbin/zpool`, `/usr/sbin/smartctl`, `/usr/bin/rm`, `/usr/bin/mv` and `/usr/bin/cp`.
-2. Each command runs as a temporary, disabled cron job for that account (`cronjob.create` →
-   `cronjob.run` → `cronjob.delete`); the output is read from the job log via `core.job_download_logs`.
-3. Callers pass argv arrays. Every argument is single-quoted and only allow-listed absolute binary
-   paths are invoked, so arguments can never turn into shell syntax. Callers additionally validate
+2. Commands run as temporary, disabled cron jobs (`cronjob.create` → `cronjob.run` → `cronjob.delete`).
+   Jobs that produce output run as the helper and return their logs through `core.job_download_logs`.
+   Only the final restore rename runs as root, with output suppressed.
+3. Callers pass argv arrays. Every variable argument is single-quoted and commands use fixed binary
+   paths so arguments can never turn into shell syntax. Callers additionally validate
    pool names, device names and paths before running anything destructive.
 
-Running as the helper rather than root also avoids TrueNAS mailing cron output to root's address.
+The helper has no email address, so TrueNAS has nowhere to mail command output.
 The helper account is visible in the TrueNAS UI (Credentials → Users); deleting it is harmless, ApexOs
 recreates it on next use.
 
@@ -125,11 +126,11 @@ using the chosen lifetime. Changes to the regular schedule also request fixed re
 Backup and external snapshots remain under their own retention policies.
 
 A `files-restore` task copies the saved item into a temporary path at the live dataset root with
-`cp -a -n --one-file-system`. The helper enters the destination directory, checks its physical
-path and device/inode identity, then runs `mv -n -T` with a single relative destination name.
-The helper needs permission to traverse the destination. Only the rename runs with sudo in this
-step. ApexOs verifies the resulting inode. A concurrent name collision fails without merging directories
-or overwriting files. No dataset rollback is performed.
+`cp -a -n --one-file-system`. A single root job enters the destination directory, checks its
+physical path and device/inode identity, then runs `mv -n -T` with a single relative destination
+name. This works in owner-only directories without changing permissions or the helper's sudo
+rules. ApexOs checks the job status and verifies the resulting inode. A concurrent name collision
+fails without merging directories or overwriting files. No dataset rollback is performed.
 
 ## Security notes
 

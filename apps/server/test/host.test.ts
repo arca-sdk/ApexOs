@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,23 +23,27 @@ describe('command building', () => {
     const root = mkdtempSync(join(tmpdir(), 'apexos-publish-'));
     try {
       const dir = join(root, "owner's folder");
-      const stage = join(root, 'stage');
+      const stage = join(root, `.apexos-restore-${randomUUID()}`);
       mkdirSync(dir);
       mkdirSync(join(root, 'other'));
       writeFileSync(stage, 'saved');
       const { dev, ino } = statSync(dir);
       const line = buildCommandLine('mv', ['-n', '-T', '--', stage, join(dir, 'copy')], { dev, inode: ino });
-      const run = (beforeMove: string) => parseHostLog(execFileSync('/bin/sh', [
-        '-c', `sudo() { shift; ${beforeMove}; "$@"; }; ${line}`,
-      ], { encoding: 'utf8' }));
-      // Replace the directory before the host job starts, then again after the identity check.
+      const run = (command = line) => spawnSync('/bin/sh', ['-c', command]).status;
+      // A different directory at the same physical path fails the device/inode check.
       renameSync(dir, join(root, 'original'));
+      mkdirSync(dir);
+      expect(run()).toBe(1);
+      expect(existsSync(stage)).toBe(true);
+      expect(existsSync(join(dir, 'copy'))).toBe(false);
+      rmSync(dir, { recursive: true });
       symlinkSync(join(root, 'other'), dir);
-      expect(run('true')?.code).not.toBe(0);
+      expect(run()).toBe(1);
       expect(existsSync(stage)).toBe(true);
       rmSync(dir);
       renameSync(join(root, 'original'), dir);
-      expect(run('mv "$PWD" ../original && ln -s other "$PWD"')?.code).toBe(0);
+      // Even a replacement after validation cannot redirect the relative rename.
+      expect(run(line.replace('&& /usr/bin/mv', '&& mv "$PWD" ../original && ln -s other "$PWD" && /usr/bin/mv'))).toBe(0);
       expect(statSync(dir).ino).toBe(statSync(join(root, 'other')).ino);
       expect(existsSync(join(root, 'original/copy'))).toBe(true);
       expect(existsSync(join(root, 'other/copy'))).toBe(false);

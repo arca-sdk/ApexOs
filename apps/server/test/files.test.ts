@@ -627,7 +627,11 @@ describe('previous versions', () => {
     expect((await versions()).versions[0]).toMatchObject({ name: version, source: 'truenas' });
     expect((await browse(version, 'Drafts')).entries).toMatchObject([{ path, size: original.length }]);
     expect((await download(folder, path, version)).body).toEqual(original);
+    // Only root can traverse this destination. Publishing must not change its permissions.
+    const dir = '/mnt/HDDs/Documents/Drafts';
+    mock.state.fs.owners[dir] = { uid: 0, gid: 0, mode: 0o700 };
     expect((await done(await restore(version, path, 'Drafts'))).type).toBe('files-restore');
+    expect(mock.state.fs.owners[dir]).toEqual({ uid: 0, gid: 0, mode: 0o700 });
     expect((await download(folder, 'Drafts/Notes (1).txt')).body).toEqual(original);
     expect((await download(folder, path)).body.toString()).toBe('after');
     await done(await ok('POST', '/api/files/delete', { folder, paths: ['Drafts'] }));

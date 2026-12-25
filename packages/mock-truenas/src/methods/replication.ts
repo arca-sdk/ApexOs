@@ -929,28 +929,37 @@ function retainRemovalDates(state: MockState, task: SnapshotTaskState): void {
   }
 }
 
-/** Deletes the task's snapshots older than its lifetime, except ones a holding replication still has to send. */
-function pruneSnapshots(mock: Mock, t: SnapshotTaskState, now: number): void {
+/** Both expiry paths must preserve the last common snapshot and anything still waiting to be sent.
+ * A missing common snapshot means the replication needs all its matching snapshots. */
+function pruneSnapshots(mock: Mock, now: number, task?: SnapshotTaskState): void {
   const { state } = mock;
-  const root = getDataset(state, t.dataset);
-  if (!root) return;
-  const re = schemaRegex(t.naming_schema);
-  const cutoff = now - t.lifetime_value * (UNIT_MS[t.lifetime_unit] ?? UNIT_MS.WEEK!);
-  const holders = state.replications.filter(
-    (r) => r.fields.enabled !== false && r.fields.hold_pending_snapshots === true && ((r.fields.periodic_snapshot_tasks as number[]) ?? []).includes(t.id),
-  );
-  const doomed: SnapshotState[] = [];
-  for (const d of treeOf(state, root, t.recursive, t.exclude)) {
-    const snaps = snapshotsOf(state, d.id).filter((s) => s.removeAt !== undefined || re.test(s.name));
-    let keepFrom = Infinity;
-    for (const r of holders) {
-      const last = typeof r.state.last_snapshot === 'string' ? r.state.last_snapshot.split('@')[1] : undefined;
-      const idx = last ? snaps.findIndex((s) => s.name === last) : 0;
-      keepFrom = Math.min(keepFrom, idx < 0 ? 0 : snaps[idx]!.createtxg);
+  const expired = new Set(state.snapshots.filter((s) => s.removeAt !== undefined && s.removeAt < now));
+  const root = task && getDataset(state, task.dataset);
+  if (task && root) {
+    const names = schemaRegex(task.naming_schema);
+    const cutoff = now - task.lifetime_value * UNIT_MS[task.lifetime_unit]!;
+    for (const ds of treeOf(state, root, task.recursive, task.exclude)) {
+      for (const s of snapshotsOf(state, ds.id)) {
+        if (s.removeAt === undefined && s.createdAt < cutoff && names.test(s.name)) expired.add(s);
+      }
     }
-    doomed.push(...snaps.filter((s) => (s.removeAt !== undefined ? s.removeAt < now : s.createdAt < cutoff) && s.createtxg < keepFrom));
   }
-  deleteSnapshots(mock, doomed);
+  if (!expired.size) return;
+  for (const { fields, state: status } of state.replications) {
+    if (fields.enabled === false || fields.hold_pending_snapshots !== true) continue;
+    const eligible = eligibleMatcher(mock, fields);
+    const last = typeof status.last_snapshot === 'string' ? status.last_snapshot.split('@')[1] : undefined;
+    for (const id of fields.source_datasets as string[]) {
+      const source = getDataset(state, id);
+      if (!source) continue;
+      for (const ds of treeOf(state, source, fields.recursive === true, fields.exclude as string[])) {
+        const snaps = snapshotsOf(state, ds.id).filter((s) => eligible(s.name));
+        const start = last ? snaps.findIndex((s) => s.name === last) : 0;
+        for (const held of snaps.slice(Math.max(0, start))) expired.delete(held);
+      }
+    }
+  }
+  deleteSnapshots(mock, [...expired]);
 }
 
 async function runSnapshotTask(mock: Mock, t: SnapshotTaskState, now = Date.now()): Promise<void> {
@@ -960,7 +969,7 @@ async function runSnapshotTask(mock: Mock, t: SnapshotTaskState, now = Date.now(
   emitSnapshotTask(mock, t);
   try {
     takeSnapshot(mock, t, now);
-    pruneSnapshots(mock, t, now);
+    pruneSnapshots(mock, now, t);
     t.lastRun = { state: 'FINISHED', datetime: now };
   } catch (err) {
     t.lastRun = { state: 'ERROR', datetime: now, error: err instanceof CallError ? err.reason : (err as Error).message };
@@ -988,8 +997,7 @@ function startScheduler(mock: Mock): void {
     }
     const now = Date.now();
     // Fixed removal dates still apply after their periodic task has been removed.
-    const expired = mock.state.snapshots.filter((s) => s.removeAt !== undefined && s.removeAt < now);
-    if (expired.length) deleteSnapshots(mock, expired);
+    pruneSnapshots(mock, now);
     const t = localTime(now, mock.state.system.timezone);
     const key = `${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute}`;
     for (const task of mock.state.snapshotTasks) {
