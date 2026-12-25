@@ -642,8 +642,16 @@ export async function startConversion(ctx: AppContext, name: string, req: StartC
 
 async function conversionFor(ctx: AppContext, ref: string): Promise<ConversionRecord | undefined> {
   // During a swap the original dataset can temporarily be absent.
-  const dataset = ref.includes('/') ? ref : (await getFolder(ctx, ref)).dataset;
-  return stored(ctx).conversions?.[dataset];
+  if (ref.includes('/')) return stored(ctx).conversions?.[ref];
+  const { folders } = await listFolders(ctx);
+  const conversions = stored(ctx).conversions ?? {};
+  const matches = new Set(folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase()).map((f) => f.dataset));
+  for (const r of Object.values(conversions)) {
+    if (r.folder.toLowerCase() === ref.toLowerCase()) matches.add(r.dataset);
+  }
+  if (matches.size > 1) throw new UserError('Several folders have this name. Choose the folder on the right pool.', 409, 'AMBIGUOUS_FOLDER');
+  const [dataset] = matches;
+  return dataset ? conversions[dataset] : undefined;
 }
 
 export async function retryConversion(ctx: AppContext, name: string, passphrase: string | undefined): Promise<Task> {
@@ -744,7 +752,8 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
         if (record.share) return;
         const [share] = await client.call<TnSmbShare[]>('sharing.smb.query', [[['path', '=', record.path]]]);
         record = await patchRecord(ctx, dataset, { share: share ? { id: share.id, wasEnabled: share.enabled } : null });
-        if (share?.enabled) await client.call('sharing.smb.update', [share.id, { enabled: false }]);
+        // A legacy retry may have lost its share record while the original path was absent.
+        if (share?.enabled && !record.renamedOriginal) await client.call('sharing.smb.update', [share.id, { enabled: false }]);
       });
 
       await step('Copying the latest changes', async (report) => {
@@ -888,13 +897,13 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
     }).catch(() => undefined);
   } catch (err) {
     const message = errorMessage(err);
-    if (!record.switched && record.share?.wasEnabled) {
+    if (!record.renamedOriginal && record.share?.wasEnabled) {
       // Before the switch-over the original is untouched: share it again so nothing stays offline.
       await client.call('sharing.smb.update', [record.share.id, { enabled: true }]).catch(() => undefined);
     }
     await updateStored(ctx, (e) => {
       const r = e.conversions?.[dataset];
-      if (r) Object.assign(r, { status: 'failed', error: message, ...(r.switched ? {} : { share: null }) });
+      if (r) Object.assign(r, { status: 'failed', error: message, ...(r.renamedOriginal ? {} : { share: null }) });
     });
     await addNotice(ctx, {
       level: 'error',
