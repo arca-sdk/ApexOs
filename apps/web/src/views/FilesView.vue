@@ -3,12 +3,13 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Folder, FolderLock, Lock } from 'lucide-vue-next';
-import type { FileRoot, FileRootsResponse } from '@apexos/api-types';
+import type { FileRootsResponse } from '@apexos/api-types';
 import PageState from '../components/PageState.vue';
 import FileBrowser from '../components/files/FileBrowser.vue';
 import UploadConflictDialog from '../components/files/UploadConflictDialog.vue';
 import UploadPanel from '../components/files/UploadPanel.vue';
 import { uploads } from '../components/files/uploads.ts';
+import { folderFromLink } from '../components/folders/folderRules.ts';
 import { api } from '../lib/api.ts';
 import { onServerChange } from '../lib/events.ts';
 
@@ -41,13 +42,7 @@ onServerChange(['folders', 'storage'], load);
 
 const folderRef = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null));
 const path = computed(() => (typeof route.query.path === 'string' ? route.query.path.replace(/^\/+|\/+$/g, '') : ''));
-const root = computed<FileRoot | null>(() => {
-  const ref = folderRef.value;
-  if (!ref || !roots.value) return null;
-  if (ref.includes('/')) return roots.value.folders.find((f) => f.dataset === ref) ?? null;
-  const matches = roots.value.folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase());
-  return matches.length === 1 ? matches[0]! : null;
-});
+const root = computed(() => folderFromLink(roots.value?.folders ?? [], folderRef.value));
 
 function navigate(next: string) {
   if (!root.value) return;

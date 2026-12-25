@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue';
 import { Lock } from 'lucide-vue-next';
 import type { Backup, BackupDestination, BackupOptions, Folder, TaskStarted } from '@apexos/api-types';
 import Modal from '../Modal.vue';
+import { folderFromLink } from '../folders/folderRules.ts';
 import TaskProgress from '../storage/TaskProgress.vue';
 import { useTaskRunner } from '../storage/taskRunner.ts';
 import { api } from '../../lib/api.ts';
@@ -23,15 +24,16 @@ const emit = defineEmits<{ close: []; done: [] }>();
 
 const destinationId = ref(props.destinationId ?? props.destinations.find((d) => d.health !== 'unreachable')?.id ?? props.destinations[0]?.id ?? '');
 const destination = computed(() => props.destinations.find((d) => d.id === destinationId.value) ?? null);
-const selected = ref<string[]>(props.folders.filter((f) => f.dataset === props.folder).map((f) => f.dataset));
+const initial = folderFromLink(props.folders, props.folder);
+const selected = ref<string[]>(initial ? [initial.dataset] : []);
 const options = ref<BackupOptions>(defaultOptions());
 const runner = useTaskRunner(() => emit('done'));
 
 /** Folders already backed up to the chosen destination can't be added again. */
 const taken = computed(() => new Set(props.backups.filter((b) => b.destinationId === destinationId.value).map((b) => b.dataset)));
-watch(destinationId, () => {
+watch(taken, () => {
   selected.value = selected.value.filter((dataset) => !taken.value.has(dataset));
-});
+}, { immediate: true });
 
 const selectedBytes = computed(() => props.folders.filter((f) => selected.value.includes(f.dataset)).reduce((a, f) => a + f.usedBytes, 0));
 const freeBytes = computed(() => (destination.value?.usedBytes === null || !destination.value ? null : Math.max(0, destination.value.grantedBytes - destination.value.usedBytes)));

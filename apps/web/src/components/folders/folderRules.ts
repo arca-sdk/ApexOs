@@ -12,6 +12,14 @@ export const MIN_QUOTA_BYTES = 1024 ** 3;
 const FOLDER_NAME = /^(?![_\-\s])(?!.*[_\-\s]$)(?!.*[_\-\s]{2})[a-zA-Z0-9_\-\s]+$/;
 const USERNAME = /^[a-zA-Z][a-zA-Z0-9_-]{2,29}$/;
 
+/** Old links contain only a name. Never guess the pool when more than one folder matches. */
+export function folderFromLink<T extends Pick<Folder, 'name' | 'dataset'>>(folders: T[], ref?: string | null): T | null {
+  if (!ref) return null;
+  if (ref.includes('/')) return folders.find((f) => f.dataset === ref) ?? null;
+  const matches = folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase());
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 export function folderNameProblem(raw: string, reserved: string[], existing: string[]): string | null {
   const name = raw.trim();
   if (!name) return 'Give the folder a name.';

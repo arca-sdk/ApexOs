@@ -85,6 +85,9 @@ export async function backupRoutes(app: FastifyInstance, ctx: AppContext): Promi
   app.post('/api/backups', async (req) => {
     const body = options.extend({ destinationId: z.string().min(1), folders: z.array(z.string().min(1).max(200)).min(1).max(100) }).parse(req.body);
     const plan = await prepareBackups(ctx, body);
+    if (ctx.tasks.findRunning('backup-create', plan.destination.id)) {
+      throw new UserError('Wait for the other backups on this destination to finish setting up.', 409, 'BUSY');
+    }
     for (const f of plan.folders) assertFolderNotMoving(ctx, f.dataset);
     const names = plan.folders.map((f) => f.name);
     const task = ctx.tasks.start(

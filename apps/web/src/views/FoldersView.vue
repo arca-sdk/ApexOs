@@ -8,6 +8,7 @@ import DeleteFolderDialog from '../components/folders/DeleteFolderDialog.vue';
 import FolderCard from '../components/folders/FolderCard.vue';
 import FolderPanel from '../components/folders/FolderPanel.vue';
 import FolderWizard from '../components/folders/FolderWizard.vue';
+import { folderFromLink } from '../components/folders/folderRules.ts';
 import { api } from '../lib/api.ts';
 import { onServerChange } from '../lib/events.ts';
 
@@ -47,13 +48,7 @@ const system = computed(() => data.value?.folders.filter((f) => f.system) ?? [])
 
 // ---- selection via the URL (/folders?folder=pool/Name) so every folder has a direct link ----
 const selectedRef = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null));
-const selected = computed<Folder | null>(() => {
-  if (!selectedRef.value || !data.value) return null;
-  const ref = selectedRef.value;
-  if (ref.includes('/')) return data.value.folders.find((f) => f.dataset === ref) ?? null;
-  const matches = data.value.folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase());
-  return matches.length === 1 ? matches[0]! : null;
-});
+const selected = computed(() => folderFromLink(data.value?.folders ?? [], selectedRef.value));
 const missing = computed(() => !!selectedRef.value && !!data.value && !selected.value);
 
 function openFolder(dataset: string) {

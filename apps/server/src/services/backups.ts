@@ -798,6 +798,7 @@ function ignoreMissing(err: unknown): void {
 interface FolderInfo {
   name: string;
   dataset: string;
+  remoteDataset: string;
   usedBytes: number;
   encrypted: boolean;
 }
@@ -831,12 +832,9 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
       throw new UserError(`${f.name} is already backed up to ${d.name}.`, 409, 'ALREADY_BACKED_UP', { folders: `${f.name} is already backed up there` });
     }
     const ds = datasets.get(f.dataset);
-    return { name: f.name, dataset: f.dataset, usedBytes: f.usedBytes, encrypted: !!ds?.encrypted };
+    const remoteDataset = `${d.rootDataset}/${slug(f.name, 80)}`;
+    return { name: f.name, dataset: f.dataset, remoteDataset, usedBytes: f.usedBytes, encrypted: !!ds?.encrypted };
   });
-  // The receiving server names copies after the folder, even for folders from different pools.
-  if (new Set(picked.map((f) => slug(f.name, 80))).size !== picked.length) {
-    throw new UserError('Choose one folder per backup name for this destination.', 409, 'COPY_EXISTS');
-  }
   if (d.encryptedOnly) {
     const plain = picked.filter((f) => !f.encrypted);
     if (plain.length) {
@@ -860,9 +858,14 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
       { folders: 'Not enough space on the destination' },
     );
   }
+  // A job owns its target even before the first replication reaches the other server.
+  const reserved = new Set(ctx.store.get().backups.jobs.filter((j) => j.destinationId === d.id).map((j) => j.remoteDataset));
   for (const f of picked) {
-    const target = `${d.rootDataset}/${slug(f.name, 80)}`;
-    if (p.copies.has(target)) {
+    if (reserved.has(f.remoteDataset)) {
+      throw new UserError(`Another backup uses the same name as ${f.name} on ${d.name}. Choose a different destination.`, 409, 'COPY_EXISTS');
+    }
+    reserved.add(f.remoteDataset);
+    if (p.copies.has(f.remoteDataset)) {
       throw new UserError(`${d.name} still has an older copy of ${f.name}. Wait until it has been removed, or remove it on ${d.name}.`, 409, 'COPY_EXISTS');
     }
   }
@@ -890,7 +893,7 @@ export async function createBackups(ctx: AppContext, plan: BackupPlan, step: Ste
           schedule: toCron(plan.options.schedule),
         },
       ]);
-      const remoteDataset = `${d.rootDataset}/${slug(f.name, 80)}`;
+      const remoteDataset = f.remoteDataset;
       let repl: { id: number };
       try {
         repl = await a.call<{ id: number }>('replication.create', [
