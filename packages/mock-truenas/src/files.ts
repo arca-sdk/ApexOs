@@ -25,7 +25,7 @@ import { isLocked } from './encryption.ts';
 import { userRoles } from './methods/accounts.ts';
 import { callError, validationError } from './rpc.ts';
 import type { DatasetState, FsNode, MockState } from './state.ts';
-import { datasetAtPath, datasetContaining, effectiveAcl, getDataset, mountpoint, parentId, renderDataset } from './storage.ts';
+import { datasetAtPath, datasetContaining, effectiveAcl, getDataset, mountpoint, parentId, renderDataset, snapshotView } from './storage.ts';
 import { isObj, seeded } from './util.ts';
 
 /** Bytes of each uploaded file the simulator keeps (smaller files round-trip exactly). */
@@ -451,13 +451,13 @@ interface CopyOptions {
   now: number;
 }
 
-function copyEntry(state: MockState, src: string, dst: string, opts: CopyOptions, out: string[], usage: Usage): boolean {
-  const sk = kindAt(state, src)!;
+function copyEntry(state: MockState, source: MockState, src: string, dst: string, opts: CopyOptions, out: string[], usage: Usage): boolean {
+  const sk = kindAt(source, src)!;
   const dk = kindAt(state, dst);
   const copyMeta = () => {
-    if (opts.preserve && state.fs.owners[src]) state.fs.owners[dst] = { ...state.fs.owners[src]! };
+    if (opts.preserve && source.fs.owners[src]) state.fs.owners[dst] = { ...source.fs.owners[src]! };
     else delete state.fs.owners[dst];
-    if (opts.preserve && state.fs.acls[src]) state.fs.acls[dst] = structuredClone(state.fs.acls[src]!);
+    if (opts.preserve && source.fs.acls[src]) state.fs.acls[dst] = structuredClone(source.fs.acls[src]!);
   };
   if (sk === 'DIRECTORY') {
     if (dk && dk !== 'DIRECTORY') {
@@ -465,19 +465,19 @@ function copyEntry(state: MockState, src: string, dst: string, opts: CopyOptions
       return false;
     }
     if (!dk) {
-      const mtime = nodeAt(state, src)?.mtime ?? datasetAtPath(state, src)?.createdAt ?? opts.now;
+      const mtime = nodeAt(source, src)?.mtime ?? datasetAtPath(source, src)?.createdAt ?? opts.now;
       state.fs.nodes.push({ path: dst, type: 'DIRECTORY', size: 2, mtime: opts.preserve ? mtime : opts.now, inode: newInode(state) });
       copyMeta();
     }
     let ok = true;
-    for (const child of childPaths(state, src)) {
+    for (const child of childPaths(source, src)) {
       const target = `${dst}/${basename(child)}`;
-      if (opts.oneFileSystem && isMount(state, child)) {
+      if (opts.oneFileSystem && isMount(source, child)) {
         // `cp -x` creates the mount point directory but does not copy what is mounted there.
         if (!kindAt(state, target)) state.fs.nodes.push({ path: target, type: 'DIRECTORY', size: 2, mtime: opts.now, inode: newInode(state) });
         continue;
       }
-      if (!copyEntry(state, child, target, opts, out, usage)) ok = false;
+      if (!copyEntry(state, source, child, target, opts, out, usage)) ok = false;
     }
     return ok;
   }
@@ -489,7 +489,7 @@ function copyEntry(state: MockState, src: string, dst: string, opts: CopyOptions
     }
     deleteEntry(state, dst, usage);
   }
-  const node = nodeAt(state, src)!;
+  const node = nodeAt(source, src)!;
   state.fs.nodes.push({ ...node, path: dst, mtime: opts.preserve ? node.mtime : opts.now, inode: newInode(state) });
   if (node.type === 'FILE') usage.add(dst, node.size);
   copyMeta();
@@ -513,9 +513,10 @@ export function cpCommand(mock: Mock, args: string[]): CommandResult {
         out.push(msg);
         ok = false;
       };
-      const src = clean(rawSrc) && resolveParents(state, clean(rawSrc)!);
+      const source = snapshotView(state, rawSrc);
+      const src = clean(rawSrc) && resolveParents(source, clean(rawSrc)!);
       const dst = clean(rawDst) && resolveParents(state, clean(rawDst)!);
-      const sk = src ? kindAt(state, src) : null;
+      const sk = src ? kindAt(source, src) : null;
       if (!src || !sk) {
         fail(`cp: cannot stat '${rawSrc}': No such file or directory`);
         continue;
@@ -540,7 +541,7 @@ export function cpCommand(mock: Mock, args: string[]): CommandResult {
         fail(`cp: cannot create ${sk === 'DIRECTORY' ? 'directory' : 'regular file'} '${rawDst}': Permission denied`);
         continue;
       }
-      if (!copyEntry(state, src, dst, opts, out, usage)) ok = false;
+      if (!copyEntry(state, source, src, dst, opts, out, usage)) ok = false;
     }
     return ok;
   });
@@ -938,7 +939,7 @@ export function registerFiles(mock: Mock): void {
     const jobId = server.startJob('filesystem.get', params, async () => {
       let node: FsNode;
       try {
-        node = readableFile(mock.state, params[0]);
+        node = readableFile(snapshotView(mock.state, params[0]), params[0]);
       } catch (err) {
         // The output pipe closes with the failed job: the download is an empty 200 response.
         void delivered.then((res) => res?.writeHead(200, headers).end());

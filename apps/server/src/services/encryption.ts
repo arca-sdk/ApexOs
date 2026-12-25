@@ -290,7 +290,7 @@ function activeConversion(ctx: AppContext, dataset: string): ConversionRecord | 
 }
 
 /** Edit/Delete/Lock aren't possible while encryption is being turned on (or needs a Retry). */
-export function assertNotConverting(ctx: AppContext, folder: Folder): void {
+export function assertNotConverting(ctx: AppContext, folder: Pick<Folder, 'dataset'>): void {
   if (activeConversion(ctx, folder.dataset)) {
     throw new UserError('Encryption is being turned on for this folder. Wait until it finishes, or discard the attempt first.', 409, 'CONVERTING');
   }
@@ -327,7 +327,7 @@ export async function prepareLock(ctx: AppContext, name: string): Promise<Folder
     );
   }
   if (enc.locked) throw new UserError('This folder is already locked.', 409, 'ALREADY_LOCKED');
-  if (ctx.tasks.findRunning('folder-unlock', folder.name) || ctx.tasks.findRunning('folder-key-mode', folder.name)) {
+  if (ctx.tasks.findRunning('folder-unlock', folder.name) || ctx.tasks.findRunning('folder-key-mode', folder.name) || ctx.tasks.findRunning('files-restore', folder.name)) {
     throw new UserError('Something else is changing this folder right now. Try again in a moment.', 409, 'BUSY');
   }
   return folder;
@@ -509,6 +509,7 @@ export async function checkConversion(ctx: AppContext, name: string, opts: { own
   if (folder.encryption?.mode !== 'none') block('ALREADY_ENCRYPTED', 'This folder is already encrypted.');
   if (record && record.status !== 'done' && !opts.ownRun) block('BUSY', 'Encryption is already being turned on for this folder. Use Retry or Discard on the folder page.');
   const other = Object.values(stored(ctx).conversions ?? {}).find((r) => r.dataset !== folder.dataset && r.status !== 'done');
+  if (ctx.tasks.findRunning('files-restore', folder.name)) block('BUSY', 'Wait for the restore to finish first.');
   const runningTask = ctx.tasks.findRunning('folder-encrypt');
   if (other || (runningTask && !(opts.ownRun && runningTask.ref === folder.name))) {
     block('BUSY', `Encryption is being turned on for ${other?.folder ?? 'another folder'}. One folder at a time, so wait until that finishes.`);
@@ -542,6 +543,8 @@ export async function checkConversion(ctx: AppContext, name: string, opts: { own
       if (extra.length) {
         block('CHILD_SHARED', `The network share${extra.length === 1 ? '' : 's'} ${list(extra.map((s) => `“${s}”`))} ${extra.length === 1 ? 'points' : 'point'} into this folder. Remove ${extra.length === 1 ? 'it' : 'them'} in TrueNAS first; ApexOs only moves the folder’s own share.`);
       }
+    } else if (a.type === 'Snapshot Task') {
+      block('IN_USE', 'Turn off automatic versions in Files → Previous versions and remove any other snapshot schedules in TrueNAS before turning on encryption.');
     } else {
       block('IN_USE', `TrueNAS uses this folder for ${a.type} (${list(a.attachments)}). Remove that first.`);
     }

@@ -12,6 +12,7 @@ import type {
   DatasetState,
   DiskState,
   ExportedPoolState,
+  FsNode,
   LeafState,
   MockState,
   Owner,
@@ -734,6 +735,28 @@ export function renderDataset(state: MockState, ds: DatasetState, opts: RenderDa
   return entry;
 }
 
+/** Snapshot files are separate from the live tree, even after a move, overwrite or deletion. */
+export function captureFiles(state: MockState, ds: DatasetState): FsNode[] {
+  const root = mountpoint(ds);
+  return state.fs.nodes
+    .filter((n) => n.path.startsWith(`${root}/`) && datasetContaining(state, n.path)?.id === ds.id)
+    .map((n) => ({ ...n, path: n.path.slice(root.length) }));
+}
+
+/** A read-only input for stat, listdir, download and the source side of cp. Never used for writes. */
+export function snapshotView(state: MockState, path: unknown): MockState {
+  if (typeof path !== 'string' || !path.includes('/.zfs/snapshot/')) return state;
+  const [mount, rest] = path.split('/.zfs/snapshot/');
+  const name = rest?.split('/')[0];
+  const ds = datasetAtPath(state, mount!);
+  const snap = ds && state.snapshots.find((s) => s.dataset === ds.id && s.name === name);
+  if (!snap || !ds || resolveProp(state, ds, 'snapdir').value === 'DISABLED') return state;
+  const root = `${mount}/.zfs/snapshot/${name}`;
+  const nodes: FsNode[] = [{ path: root, type: 'DIRECTORY', size: 2, mtime: snap.createdAt }];
+  for (const n of snap.files ?? []) nodes.push({ ...n, path: root + n.path });
+  return { ...state, fs: { nodes, acls: {}, owners: {} } };
+}
+
 export function renderSnapshot(state: MockState, s: SnapshotStateLike): Obj {
   const ds = getDataset(state, s.dataset);
   return {
@@ -818,6 +841,11 @@ export function removeDatasetTree(mock: Mock, id: string): void {
   const ids = new Set(doomed.map((d) => d.id));
   const mp = mountpoint(root);
   state.datasets = state.datasets.filter((d) => !ids.has(d.id));
+  state.snapshotTasks = state.snapshotTasks.filter((t) => {
+    if (!t.enabled || !ids.has(t.dataset)) return true;
+    mock.emit('pool.snapshottask.query', 'removed', t.id);
+    return false;
+  });
   state.snapshots = state.snapshots.filter((s) => {
     if (!ids.has(s.dataset)) return true;
     mock.emit('pool.snapshot.query', 'removed', s.id);

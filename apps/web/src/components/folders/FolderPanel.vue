@@ -121,6 +121,15 @@ const encryption = ref<InstanceType<typeof EncryptionSection> | null>(null);
       <p v-else class="small muted">No apps or locations use this folder.</p>
     </section>
 
+    <section class="stack" style="--gap: 6px" aria-labelledby="fp-versions">
+      <h3 id="fp-versions">Previous versions</h3>
+      <p v-if="locked" class="small muted">Unlock this folder to see its saved versions.</p>
+      <template v-else>
+        <p class="small muted">Save local versions automatically and recover deleted files or earlier edits.</p>
+        <RouterLink class="small" :to="{ path: '/files', query: { folder: folder.dataset, versions: '1' } }">Browse versions and set a schedule</RouterLink>
+      </template>
+    </section>
+
     <FolderBackupsCard :folder="folder" />
 
     <section class="stack" style="--gap: 6px" aria-labelledby="fp-details">

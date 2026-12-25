@@ -9,7 +9,7 @@
  * - A path is relative to a folder ApexOs lists (`/mnt/<pool>/<Folder>`) and every segment is a validated
  *   name, so `..`, absolute paths, empty segments and control characters never reach TrueNAS.
  * - Every component below the folder root is `stat`ed before use: symlinks are never followed or operated
- *   through, `.zfs` (snapshots) is refused, and unknown mounts are refused.
+ *   through, `.zfs` is refused, and unknown mounts are refused. Only versions.ts resolves snapshot roots.
  * - The folder root and child datasets ("separately stored" folders) can't be renamed, moved or deleted,
  *   folders containing a child dataset can't be moved, copied or deleted as a whole, and nothing is moved
  *   or copied across a dataset boundary.
@@ -43,6 +43,8 @@ import { UserError } from '../lib/errors.ts';
 import type { HostBinary, HostResult } from '../lib/host.ts';
 import type { TaskContext } from '../lib/tasks.ts';
 import type { TnDataset } from '../truenas/types.ts';
+import { CRYPTO_QUERY_PROPERTIES } from './datasets.ts';
+import { isFolderDataset } from './folders.ts';
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -63,7 +65,7 @@ const DEFAULT_UPLOAD_MAX_BYTES = 32 * 1024 ** 3;
 const BATCH_ITEMS = 50;
 const BATCH_BYTES = 32 * 1024;
 /** Long copies may take hours; the host helper waits this long for one command. */
-const TRANSFER_TIMEOUT_MS = 24 * 3600_000;
+export const TRANSFER_TIMEOUT_MS = 24 * 3600_000;
 const STAT_CONCURRENCY = 16;
 /** Single files at least this big get live copy progress (destination size is polled). */
 const POLL_COPY_BYTES = 64 * 1024 ** 2;
@@ -89,7 +91,7 @@ interface TnDirEntry {
   is_mountpoint: boolean;
 }
 
-interface TnStat {
+export interface TnStat {
   realpath: string;
   type: TnFileType;
   size: number;
@@ -103,7 +105,7 @@ interface TnStat {
 }
 
 const LIST_SELECT = ['name', 'type', 'size', 'is_mountpoint'];
-const DATASET_PROPERTIES = ['mountpoint', 'encryption', 'keystatus'];
+const DATASET_PROPERTIES = ['mountpoint', ...CRYPTO_QUERY_PROPERTIES];
 
 // ---------------------------------------------------------------------------
 // Names and paths (pure)
@@ -192,7 +194,7 @@ interface Area {
   locked: boolean;
 }
 
-interface FolderRoot {
+export interface FolderRoot {
   name: string;
   pool: string;
   dataset: string;
@@ -203,25 +205,17 @@ interface FolderRoot {
   areas: Area[];
 }
 
-/** Same rule as `GET /api/folders` (services/folders.ts): top-level datasets that aren't TrueNAS or app internals. */
-function isFolderDataset(ds: TnDataset): boolean {
-  const parts = ds.id.split('/');
-  if (parts.length !== 2) return false;
-  const name = parts[1]!;
-  return !name.startsWith('.') && !name.startsWith('ix-');
-}
-
 async function readDatasets(client: TrueNasClient): Promise<TnDataset[]> {
   return client.call<TnDataset[]>('pool.dataset.query', [
     [['type', '=', 'FILESYSTEM']],
-    { extra: { retrieve_children: false, properties: DATASET_PROPERTIES } },
+    { extra: { retrieve_children: false, properties: DATASET_PROPERTIES, retrieve_user_props: true } },
   ]);
 }
 
 export async function listRoots(ctx: AppContext): Promise<FileRootsResponse> {
   const datasets = await readDatasets(ctx.truenas.client());
   const names = ctx.store.get().poolNames;
-  const folders: FileRoot[] = datasets.filter(isFolderDataset).map((ds) => {
+  const folders: FileRoot[] = datasets.filter((ds) => isFolderDataset(ctx, ds)).map((ds) => {
     const pool = ds.pool ?? ds.id.split('/')[0]!;
     return { name: ds.id.split('/')[1]!, pool, poolDisplayName: names[pool] ?? pool, dataset: ds.id, locked: ds.locked === true, encrypted: ds.encrypted === true };
   });
@@ -229,10 +223,10 @@ export async function listRoots(ctx: AppContext): Promise<FileRootsResponse> {
   return { folders, uploadMaxBytes: uploadLimit(), maxItems: MAX_ITEMS };
 }
 
-async function loadFolder(client: TrueNasClient, ref: unknown): Promise<FolderRoot> {
+export async function loadFolder(ctx: AppContext, ref: unknown): Promise<FolderRoot> {
   if (typeof ref !== 'string' || !ref) throw new UserError('Choose a folder.', 400, 'VALIDATION', { folder: 'Required' });
-  const datasets = await readDatasets(client);
-  const folders = datasets.filter(isFolderDataset);
+  const datasets = await readDatasets(ctx.truenas.client());
+  const folders = datasets.filter((ds) => isFolderDataset(ctx, ds));
   let ds = ref.includes('/') ? folders.find((d) => d.id === ref) : undefined;
   if (!ds) {
     const matches = folders.filter((d) => d.id.split('/')[1]!.toLowerCase() === ref.toLowerCase());
@@ -294,7 +288,7 @@ interface Located {
   parentStat: TnStat | null;
 }
 
-async function statOrNull(client: TrueNasClient, path: string): Promise<TnStat | null> {
+export async function statOrNull(client: TrueNasClient, path: string): Promise<TnStat | null> {
   try {
     return await client.call<TnStat>('filesystem.stat', [path]);
   } catch (err) {
@@ -380,7 +374,7 @@ async function locate(
   };
 }
 
-async function locateDirectory(client: TrueNasClient, folder: FolderRoot, segments: string[]): Promise<Located & { stat: TnStat }> {
+export async function locateDirectory(client: TrueNasClient, folder: FolderRoot, segments: string[]): Promise<Located & { stat: TnStat }> {
   const dir = await locate(client, folder, segments);
   if (dir.stat!.type !== 'DIRECTORY') throw new UserError(`“${displayRel(folder, dir.abs)}” is not a folder.`, 400, 'NOT_A_FOLDER');
   return dir as Located & { stat: TnStat };
@@ -462,7 +456,7 @@ function entryFrom(folder: FolderRoot, rel: string, name: string, st: TnStat): F
 }
 
 /** Picks "name (n)" that doesn't exist in `dirAbs` (and isn't in `taken`). */
-async function freeName(client: TrueNasClient, dirAbs: string, name: string, isFolder: boolean, taken = new Set<string>()): Promise<string> {
+export async function freeName(client: TrueNasClient, dirAbs: string, name: string, isFolder: boolean, taken = new Set<string>()): Promise<string> {
   for (let n = 1; n < 10_000; n++) {
     const candidate = numberedName(name, n, isFolder);
     if (Buffer.byteLength(candidate, 'utf8') > MAX_NAME_BYTES) break;
@@ -532,8 +526,18 @@ async function addDates(client: TrueNasClient, dirAbs: string, entries: FileEntr
 
 export async function listDirectory(ctx: AppContext, q: ListQuery): Promise<FileListing> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, q.folder);
+  const folder = await loadFolder(ctx, q.folder);
   const dir = await locateDirectory(client, folder, splitPath(q.path));
+  return listLocatedDirectory(client, folder, dir, q);
+}
+
+/** Shared by the live browser and the read-only version browser, after resolving the directory. */
+export async function listLocatedDirectory(
+  client: TrueNasClient,
+  folder: FolderRoot,
+  dir: { abs: string; rel: string },
+  q: ListQuery,
+): Promise<FileListing> {
   const sort: FileSortKey = q.sort ?? 'name';
   const order: FileSortOrder = q.order ?? 'asc';
   const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
@@ -552,7 +556,7 @@ export async function listDirectory(ctx: AppContext, q: ListQuery): Promise<File
       type: toType(e.type),
       size: e.type === 'DIRECTORY' ? null : e.size,
       modified: null,
-      separate: e.type === 'DIRECTORY' && (e.is_mountpoint || folder.areas.some((a) => a.path === `${dir.abs}/${e.name}`)),
+      separate: e.type === 'DIRECTORY' && (e.is_mountpoint || folder.areas.some((a) => a.path === `${folder.path}/${joinRel(dir.rel, e.name)}`)),
       hidden: e.name.startsWith('.'),
     }));
   let sortFallback = false;
@@ -579,7 +583,7 @@ export async function listDirectory(ctx: AppContext, q: ListQuery): Promise<File
     truncated,
     scanLimit: SCAN_LIMIT,
     sortFallback,
-    separate: dir.area.dataset !== folder.dataset,
+    separate: areaOf(folder, joinRel(folder.path, dir.rel)).dataset !== folder.dataset,
   };
 }
 
@@ -590,7 +594,7 @@ export async function listDirectory(ctx: AppContext, q: ListQuery): Promise<File
 export async function checkNames(ctx: AppContext, req: FileCheckRequest): Promise<FileCheckResponse> {
   if (!Array.isArray(req.names) || req.names.length > 1_000) throw new UserError('Check at most 1,000 names at a time.', 400, 'VALIDATION');
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, req.folder);
+  const folder = await loadFolder(ctx, req.folder);
   const dir = await locateDirectory(client, folder, splitPath(req.path));
   const invalid: FileCheckResponse['invalid'] = [];
   const valid: string[] = [];
@@ -647,7 +651,7 @@ async function ensureChildFolder(
 
 export async function makeDirectory(ctx: AppContext, req: FileMkdirRequest): Promise<FileEntry> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, req.folder);
+  const folder = await loadFolder(ctx, req.folder);
   const names = req.parents ? splitPath(req.name, 'name') : [validateNewName(req.name)];
   if (!names.length) throw new UserError('Enter a name.', 400, 'INVALID_NAME', { name: 'Required' });
   if (req.parents) for (const n of names) validateNewName(n);
@@ -661,7 +665,7 @@ export async function makeDirectory(ctx: AppContext, req: FileMkdirRequest): Pro
 
 export async function renameEntry(ctx: AppContext, req: FileRenameRequest): Promise<FileEntry> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, req.folder);
+  const folder = await loadFolder(ctx, req.folder);
   const newName = validateNewName(req.newName, 'newName');
   const [item] = await locateItems(client, folder, [req.path]);
   assertMovable(item!);
@@ -712,7 +716,7 @@ function listNames(names: string[], max = 3): string {
 /** Validates a move or copy against the server's current state; throws a UserError when it would be unsafe. */
 export async function prepareTransfer(ctx: AppContext, kind: 'move' | 'copy', req: FileTransferRequest): Promise<TransferPlan> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, req.folder);
+  const folder = await loadFolder(ctx, req.folder);
   const conflict = req.conflict ?? 'ask';
   if (!['ask', 'keep-both', 'skip'].includes(conflict)) throw new UserError('Unknown conflict choice.', 400, 'VALIDATION');
   const [destination, sources] = await Promise.all([
@@ -793,7 +797,7 @@ function batches(items: TransferItem[]): TransferItem[][] {
   return out;
 }
 
-const COPY_FLAGS = ['-a', '-n', '--reflink=auto', '--one-file-system'];
+export const COPY_FLAGS = ['-a', '-n', '--reflink=auto', '--one-file-system'];
 
 function transferArgv(kind: 'move' | 'copy', destAbs: string, batch: TransferItem[]): { binary: HostBinary; args: string[] } {
   const flags = kind === 'move' ? ['-n'] : COPY_FLAGS;
@@ -870,7 +874,7 @@ export interface DeletePlan {
 
 export async function prepareDelete(ctx: AppContext, req: FileDeleteRequest): Promise<DeletePlan> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, req.folder);
+  const folder = await loadFolder(ctx, req.folder);
   const items = await locateItems(client, folder, req.paths);
   for (const item of items) assertMovable(item);
   return { folder, items };
@@ -940,7 +944,7 @@ export async function uploadFile(ctx: AppContext, q: UploadQuery, body: AsyncIte
   const conflict = q.conflict ?? 'ask';
   if (!['ask', 'replace', 'keep-both', 'skip'].includes(conflict)) throw new UserError('Unknown conflict choice.', 400, 'VALIDATION');
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, q.folder);
+  const folder = await loadFolder(ctx, q.folder);
   const nameSegments = splitPath(q.name, 'name');
   if (!nameSegments.length) throw new UserError('The file needs a name.', 400, 'INVALID_NAME');
   let parent: Located = await locateDirectory(client, folder, splitPath(q.path));
@@ -1024,13 +1028,16 @@ export interface OpenedDownload {
 /** Starts `filesystem.get` and opens its download right away (the token is single-use and expires in 60 s). */
 export async function openDownload(ctx: AppContext, q: { folder: string; path: string }): Promise<OpenedDownload> {
   const client = ctx.truenas.client();
-  const folder = await loadFolder(client, q.folder);
+  const folder = await loadFolder(ctx, q.folder);
   const segments = splitPath(q.path);
   if (!segments.length) throw new UserError('Pick a file to download.', 400, 'NOT_A_FILE');
   const item = await locate(client, folder, segments);
-  const name = segments[segments.length - 1]!;
-  if (item.stat!.type !== 'FILE') throw new UserError(`“${name}” is not a file. Folders can’t be downloaded; open them and pick files.`, 400, 'NOT_A_FILE');
-  const [jobId, url] = await client.call<[number, string]>('core.download', ['filesystem.get', [item.abs], asciiName(name), false]);
+  return downloadLocated(client, item.abs, item.stat!, segments.at(-1)!);
+}
+
+export async function downloadLocated(client: TrueNasClient, path: string, stat: TnStat, name: string): Promise<OpenedDownload> {
+  if (stat.type !== 'FILE') throw new UserError(`“${name}” is not a file. Folders can’t be downloaded; open them and pick files.`, 400, 'NOT_A_FILE');
+  const [jobId, url] = await client.call<[number, string]>('core.download', ['filesystem.get', [path], asciiName(name), false]);
   const stream = await client.downloadStream(url);
-  return { name, size: item.stat!.size, stream, finished: client.waitForJob(jobId) };
+  return { name, size: stat.size, stream, finished: client.waitForJob(jobId) };
 }

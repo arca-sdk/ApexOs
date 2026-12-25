@@ -60,12 +60,12 @@ async function readFolderSources(client: TrueNasClient): Promise<FolderSources> 
 }
 
 /** Top-level datasets of each pool (`pool/Name`) are folders, except TrueNAS/ApexOs internals. */
-function isFolderDataset(ds: TnDataset): boolean {
+export function isFolderDataset(ctx: AppContext, ds: TnDataset): boolean {
   const parts = ds.id.split('/');
   if (parts.length !== 2) return false;
   const name = parts[1]!;
   // `apexos-backups` holds copies kept for other servers (services/backups.ts), not a folder of this one.
-  return !name.startsWith('.') && !name.startsWith('ix-') && name !== 'apexos-backups';
+  return !name.startsWith('.') && !name.startsWith('ix-') && name !== 'apexos-backups' && !isEncryptionArtifact(ctx, ds);
 }
 
 function accessFromShare(share: TnSmbShare | undefined, acl: TnShareAce[], dir: UserDirectory): { access: Folder['access']; users: FolderUserAccess[] } {
@@ -127,7 +127,7 @@ function toFolder(ctx: AppContext, ds: TnDataset, src: FolderSources): Folder {
 
 export async function listFolders(ctx: AppContext): Promise<FoldersResponse> {
   const src = await readFolderSources(ctx.truenas.client());
-  const folders = src.datasets.filter((ds) => isFolderDataset(ds) && !isEncryptionArtifact(ctx, ds)).map((ds) => toFolder(ctx, ds, src));
+  const folders = src.datasets.filter((ds) => isFolderDataset(ctx, ds)).map((ds) => toFolder(ctx, ds, src));
   await decorateFolders(ctx, folders, src.datasets);
   folders.sort((a, b) => Number(a.system) - Number(b.system) || a.name.localeCompare(b.name));
   return { folders, reservedNames: RESERVED_FOLDER_NAMES };

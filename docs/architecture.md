@@ -95,6 +95,8 @@ be closed and reopened mid-operation; finished tasks also produce a notification
 | Turn on encryption | ZFS can't encrypt in place, so ApexOs copies: snapshot `apexos-enc-1` → `replication.run_onetime` (LOCAL, `encryption_key_location: "$TrueNAS"`, all snapshots, `readonly: IGNORE`, quotas overridden) into the hidden `<pool>/.apexos-enc-<Name>` → share paused → snapshot `apexos-enc-2` + incremental run → compare datasets, snapshots and files → rename original to `<Name>-unencrypted-<date>` and the copy to `<Name>` → `change_key` with the same key (renames don't move TrueNAS's stored key) or the chosen passphrase → quotas and share restored. Always received with an automatic key that ApexOs escrows in its state until TrueNAS stores it under the folder's name; a chosen passphrase is applied at the end and lives only in memory. Each step is idempotent and recorded, so Retry (and a restart) resumes; before the switch-over the original is untouched and Discard removes the attempt. Refused for system folders, folders apps use, other shares or TrueNAS services inside the folder, encrypted sub-datasets, replication sources, and when the pool lacks ~103% of the folder's size. |
 | Recovery file | `core.download` of `pool.dataset.export_keys <pool>` for every pool, fetched by the ApexOs server (download tokens are tied to the caller's address) and merged into one JSON file in TrueNAS's key-file format. ApexOs remembers when it was downloaded and which automatic keys were added or changed since. |
 | File browser | Paths relative to a folder; `filesystem.listdir` (no dates, so only the visible page is `filesystem.stat`ed), `filesystem.mkdir`, uploads streamed browser → ApexOs → `POST /_upload` (`filesystem.put`), downloads via `core.download('filesystem.get')` streamed back; rename/move/copy/delete with `mv -n`, `cp -a -n --one-file-system`, `rm -r --one-file-system` through the host helper (batched, run as tasks, verified with `stat` afterwards). |
+| Backup destination | Another TrueNAS server (its API key and address stored by ApexOs): receiving user `apexosbk_<this server>` (key login, sudo only `/usr/sbin/zfs`), SSH service, `<pool>/apexos-backups/<this server>` with quota = reservation = granted space; here an `SSH_KEY_PAIR` and pinned `SSH_CREDENTIALS` keychain entry. See [backups.md](backups.md). |
+| Folder backup | `pool.snapshottask` (recursive, schedule, lifetime = retention, no empty snapshots) + PUSH `replication` over SSH (`sudo`, `properties` so encrypted folders go raw, `readonly: SET`, `retention_policy: SOURCE`, `hold_pending_snapshots`, never from scratch). Restore = `replication.run_onetime` PULL into a new folder. |
 
 ## File browser safety
 
@@ -105,8 +107,26 @@ folder can't be renamed, moved or deleted, and nothing is moved or copied across
 TrueNAS's `filesystem.put` replaces files silently and creates them as root, so ApexOs checks names first,
 writes replacements to a hidden temporary file that is renamed into place once complete, and gives new
 files the owner of their directory. Downloads are always sent as attachments.
-| Backup destination | Another TrueNAS server (its API key and address stored by ApexOs): receiving user `apexosbk_<this server>` (key login, sudo only `/usr/sbin/zfs`), SSH service, `<pool>/apexos-backups/<this server>` with quota = reservation = granted space; here an `SSH_KEY_PAIR` and pinned `SSH_CREDENTIALS` keychain entry. See [backups.md](backups.md). |
-| Folder backup | `pool.snapshottask` (recursive, schedule, lifetime = retention, no empty snapshots) + PUSH `replication` over SSH (`sudo`, `properties` so encrypted folders go raw, `readonly: SET`, `retention_policy: SOURCE`, `hold_pending_snapshots`, never from scratch). Restore = `replication.run_onetime` PULL into a new folder. |
+
+## Previous versions
+
+The folder list and file browser share the same dataset filter. Locked folders, backup receivers
+and encryption safety copies cannot be opened through the versions API. `services/versions.ts`
+checks the snapshot against `pool.snapshot.query` on the selected dataset before constructing
+`.zfs/snapshot/<name>` on the server. Only listing, download and restore can read this tree.
+Each component must be inside the ZFS control directory. Paths through links, child datasets or
+other mounts are rejected. Ordinary file operations still reject any user-supplied `.zfs` segment.
+
+The opt-in non-recursive `pool.snapshottask` uses the reserved naming schema
+`apexos-versions-%Y%m%d-%H%M%S`. The first and on-demand snapshots use that same schema.
+Only the matching task on the selected dataset is managed. Changes and removal request
+`fixate_removal_date` to preserve expiry dates. Backup and external snapshots remain under
+their own retention policies.
+
+A `files-restore` task copies the saved item into a temporary path at the live dataset root with
+`cp -a -n --one-file-system`. It checks the copy and destination, then publishes it using
+`mv -n -T` and verifies the inode. A concurrent name collision fails without merging directories
+or overwriting files. No dataset rollback is performed.
 
 ## Security notes
 

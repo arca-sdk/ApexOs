@@ -23,6 +23,7 @@ import { CallError, callError, queryFilter, validationError, validationErrors, t
 import type { DatasetEncryptionState, DatasetState, MockState, ReplicationTaskState, SnapshotState, SnapshotTaskState } from '../state.ts';
 import {
   addDataset,
+  captureFiles,
   datasetAvailable,
   datasetContaining,
   descendants,
@@ -451,6 +452,7 @@ function receiveSnapshot(plan: TransferPlan, w: DatasetWork, snap: SnapshotState
   if (previous) previous.usedBytes = Math.abs(snap.referenced - previous.referenced);
   const received: SnapshotState = {
     id: `${ds.id}@${snap.name}`,
+    files: structuredClone(snap.files),
     dataset: ds.id,
     name: snap.name,
     createtxg: dst.nextTxg(),
@@ -906,11 +908,23 @@ function takeSnapshot(mock: Mock, t: SnapshotTaskState, now: number): string | n
     if (unchanged) return null;
   }
   for (const d of tree) {
-    const snap: SnapshotState = { id: `${d.id}@${name}`, dataset: d.id, name, createtxg: mock.nextTxg(), createdAt: now, referenced: d.usedBytes, usedBytes: 0 };
+    const snap: SnapshotState = { files: captureFiles(state, d), id: `${d.id}@${name}`, dataset: d.id, name, createtxg: mock.nextTxg(), createdAt: now, referenced: d.usedBytes, usedBytes: 0 };
     state.snapshots.push(snap);
     mock.emit('pool.snapshot.query', 'added', snap.id, renderSnapshot(state, snap));
   }
   return name;
+}
+
+function retainRemovalDates(state: MockState, task: SnapshotTaskState): void {
+  const root = getDataset(state, task.dataset);
+  if (!root) return;
+  const names = schemaRegex(task.naming_schema);
+  const lifetime = task.lifetime_value * UNIT_MS[task.lifetime_unit]!;
+  for (const ds of treeOf(state, root, task.recursive, task.exclude)) {
+    for (const s of snapshotsOf(state, ds.id)) {
+      if (names.test(s.name)) s.removeAt ??= s.createdAt + lifetime;
+    }
+  }
 }
 
 /** Deletes the task's snapshots older than its lifetime, except ones a holding replication still has to send. */
@@ -932,7 +946,7 @@ function pruneSnapshots(mock: Mock, t: SnapshotTaskState, now: number): void {
       const idx = last ? snaps.findIndex((s) => s.name === last) : 0;
       keepFrom = Math.min(keepFrom, idx < 0 ? 0 : snaps[idx]!.createtxg);
     }
-    doomed.push(...snaps.filter((s) => s.createdAt < cutoff && s.createtxg < keepFrom));
+    doomed.push(...snaps.filter((s) => (s.removeAt !== undefined ? s.removeAt < now : s.createdAt < cutoff) && s.createtxg < keepFrom));
   }
   deleteSnapshots(mock, doomed);
 }
@@ -971,6 +985,9 @@ function startScheduler(mock: Mock): void {
       return;
     }
     const now = Date.now();
+    // Fixed removal dates still apply after their periodic task has been removed.
+    const expired = mock.state.snapshots.filter((s) => s.removeAt !== undefined && s.removeAt < now);
+    if (expired.length) deleteSnapshots(mock, expired);
     const t = localTime(now, mock.state.system.timezone);
     const key = `${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute}`;
     for (const task of mock.state.snapshotTasks) {
@@ -1106,8 +1123,9 @@ export function registerReplication(mock: Mock): void {
   server.method('pool.snapshottask.update', (p) => {
     const current = getTask(p[0]);
     const data = argObj(p[1], 'periodic_snapshot_update');
-    const { fixate_removal_date: _fixate, ...rest } = data;
+    const { fixate_removal_date: fixate, ...rest } = data;
     const next = parseSnapshotTask(mock, rest, 'periodic_snapshot_update', current);
+    if (fixate === true) retainRemovalDates(mock.state, current);
     Object.assign(current, next);
     emitSnapshotTask(mock, current);
     return renderSnapshotTask(mock, current);
@@ -1127,6 +1145,7 @@ export function registerReplication(mock: Mock): void {
       const bound = (r.fields.periodic_snapshot_tasks as number[]) ?? [];
       if (bound.includes(t.id)) r.fields.periodic_snapshot_tasks = bound.filter((x) => x !== t.id);
     }
+    if (isObj(p[1]) && p[1].fixate_removal_date === true) retainRemovalDates(mock.state, t);
     mock.state.snapshotTasks = mock.state.snapshotTasks.filter((x) => x.id !== t.id);
     mock.emit('pool.snapshottask.query', 'removed', t.id);
     return true;

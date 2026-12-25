@@ -32,6 +32,7 @@ import {
   replicationsTouching,
   snapshotNames,
   treeFilter,
+  VERSION_SCHEMA,
   type TnReplicationTask,
 } from './datasets.ts';
 import { LOCATION_DEFS, locationDef } from './locations.ts';
@@ -202,6 +203,8 @@ async function checkFolder(ctx: AppContext, ref: FolderRef, opts: { ownRun?: str
   const backups = replicationsTouching(replications, ref.dataset);
   if (backups.length || ctx.store.get().backups.jobs.some((j) => inside(j.dataset, ref.dataset) || inside(ref.dataset, j.dataset))) {
     block('BACKUPS', `${ref.name} is backed up to another server. Remove its backup on the Backups page first, move it, then add the backup again.`);
+  } else if (snapshotTasks.some((t) => t.dataset === ref.dataset && t.naming_schema === VERSION_SCHEMA && !t.recursive)) {
+    block('SNAPSHOT_TASKS', `Turn off automatic versions for ${ref.name} in Files → Previous versions before moving it. Turn them back on after the move. Saved versions move with the folder.`);
   } else if (snapshotTasks.some((t) => inside(t.dataset, ref.dataset))) {
     block('SNAPSHOT_TASKS', `TrueNAS takes scheduled snapshots of ${ref.name}. Remove that snapshot task in TrueNAS first; it would keep pointing at the old pool.`);
   }
@@ -213,6 +216,7 @@ async function checkFolder(ctx: AppContext, ref: FolderRef, opts: { ownRun?: str
   }
   const ownShareNames = new Set(ownShares.map((s) => s.name.toLowerCase()));
   for (const a of attached.filter((x) => !isAppAttachment(x))) {
+    if (a.type === 'Snapshot Task') continue; // Already checked above, including disabled tasks.
     if (isSmbAttachment(a)) {
       const extra = a.attachments.filter((s) => !ownShareNames.has(s.toLowerCase()));
       if (extra.length) block('CHILD_SHARED', `The network share${extra.length === 1 ? '' : 's'} ${joinList(extra.map((s) => `“${s}”`))} ${extra.length === 1 ? 'points' : 'point'} into ${ref.name}. Remove ${extra.length === 1 ? 'it' : 'them'} in TrueNAS first; ApexOs only moves the folder’s own share.`);
@@ -228,7 +232,7 @@ async function checkFolder(ctx: AppContext, ref: FolderRef, opts: { ownRun?: str
   if (conversion) block('BUSY', `Encryption is being turned on for ${conversion.folder}. Wait until that has finished.`);
   const other = unfinished(ctx);
   if (other && other.id !== opts.ownRun) block('BUSY', `${other.name} is being moved. One folder at a time, so wait until that has finished.`);
-  const busyTask = conflictingTask(ctx);
+  const busyTask = conflictingTask(ctx, ref.name);
   if (busyTask) block('BUSY', `Wait until “${busyTask.title}” has finished.`);
 
   const usedBytes = self ? propNumber(self.used) : 0;
@@ -268,19 +272,21 @@ async function checkFolder(ctx: AppContext, ref: FolderRef, opts: { ownRun?: str
 
 interface TnSnapshotTask {
   id: number;
+  naming_schema: string;
   dataset: string;
   recursive: boolean;
   exclude?: string[];
 }
 
 /** Work that must not overlap a move: app changes, moving apps, and setting up backups or encryption. */
-function conflictingTask(ctx: AppContext): Task | undefined {
+function conflictingTask(ctx: AppContext, folder: string): Task | undefined {
   return ctx.tasks
     .list()
     .find(
       (t) =>
         t.status === 'running' &&
-        (t.type.startsWith('app-') || t.type.startsWith('apps-') || t.type.startsWith('remote-') || t.type === 'backup-create' || t.type === 'folder-encrypt'),
+        (t.type.startsWith('app-') || t.type.startsWith('apps-') || t.type.startsWith('remote-') || t.type === 'backup-create' || t.type === 'folder-encrypt' ||
+          (t.type === 'files-restore' && t.ref === folder)),
     );
 }
 
@@ -322,7 +328,7 @@ export async function startLocationMove(ctx: AppContext, id: string, pool: strin
   // another move nor an app change can start in between.
   if (unfinished(ctx)) throw new UserError('Another folder is being moved. Wait until that has finished.', 409, 'BUSY');
   assertAppsNotMoving(ctx);
-  const busyTask = conflictingTask(ctx);
+  const busyTask = conflictingTask(ctx, plan.folder);
   if (busyTask) throw new UserError(`Wait until “${busyTask.title}” has finished.`, 409, 'BUSY');
 
   const record: FolderMoveRecord = {

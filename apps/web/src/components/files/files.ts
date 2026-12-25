@@ -74,8 +74,10 @@ export function formatDate(iso: string | null): string {
   return iso ? dateFormat.format(new Date(iso)) : '—';
 }
 
-export function downloadUrl(folder: string, path: string): string {
-  return `/api/files/download?${new URLSearchParams({ folder, path })}`;
+export function downloadUrl(folder: string, path: string, version?: string): string {
+  const q = new URLSearchParams({ folder, path });
+  if (version) q.set('version', version);
+  return `/api/files/download?${q}`;
 }
 
 /** Starts browser downloads one after another (browsers drop rapid bursts). */

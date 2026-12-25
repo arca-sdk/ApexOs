@@ -61,7 +61,7 @@ async function confirm() {
   <ConfirmDialog
     v-else
     :title="`Delete ${folder.name} on ${folder.poolDisplayName}?`"
-    :message="`This permanently deletes ${folder.dataset} and everything in it (${formatBytes(folder.usedBytes)}), and stops sharing it on your network. It can’t be undone.`"
+    :message="`This permanently deletes ${folder.dataset} and everything in it (${formatBytes(folder.usedBytes)}), including all local versions, and stops sharing it on your network. It can’t be undone.`"
     action-label="Delete folder"
     danger
     :confirm-text="folder.name"

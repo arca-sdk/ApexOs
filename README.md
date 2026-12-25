@@ -23,7 +23,8 @@ ApexOs is not affiliated with, endorsed by, or connected to Eshtek, Inc. (HexOS)
 | **Storage** | Pools with capacity, protection (computed from the real vdev layout), health in plain language, live scrub / rebuild / expansion progress; unused drives; create, rename, delete (typed confirmation), *Check pool* (scrub), add a drive (RAIDZ expansion), replace a drive, add a hot spare, import a pool; risk acknowledgement when a pool is degraded. |
 | **Folders** | A folder is a ZFS dataset + SMB share. Public (guest) or private with per-user *View only* / *Full access*, storage limits, Time Machine targets, connection addresses for Mac/Windows, *Used by* tracking. |
 | **Encryption** | Per-folder ZFS encryption: *Automatic key* (unlocks at boot) or *Passphrase* (locked after every restart, never stored). Lock / unlock (locked shares disappear from the network; apps ApexOs stopped are started again), switch key mode, *Turn on encryption* for an existing folder (encrypted copy, check, swap, unencrypted original kept as a safety copy for 7 days), and a downloadable recovery file with every automatic key (TrueNAS key-file format) that tracks what changed since the last download. |
-| **Files** | Browse any folder in the browser: breadcrumbs, sorting, multi-select with keyboard and context menu, new folder, rename, move/copy (never replacing anything), delete, uploads of files and whole folders (queue with progress, asks before replacing), downloads. Refuses anything outside the folder, symlinks, snapshots and crossing into datasets inside a folder. |
+| **Files** | Browse any folder in the browser: breadcrumbs, sorting, multi-select with keyboard and context menu, new folder, rename, move/copy (never replacing anything), delete, uploads of files and whole folders (queue with progress, asks before replacing), downloads. Refuses paths outside the folder, links, direct access to `.zfs` and transfers across datasets. |
+| **Previous versions** | In Files, open a folder and choose *Previous versions*. Browse existing snapshots, download older files or restore a copy of a file, directory or the whole folder. Turn on hourly or daily versions per folder. [How recovery works](#previous-versions). |
 | **Users** | Network-share users: create, rename, change password, delete (share permissions are cleaned up). |
 | **Backups** | Copies of folders on another TrueNAS server you own, reached directly (same network or your own VPN such as Tailscale). ApexOs sets up both servers: a restricted receiving account (SSH key only, sudo for `zfs` only), SSH, and a space with quota + reservation on the other server; snapshot + replication tasks here. Schedules (hourly/daily/weekly), retention, speed limit, *Back up now*, encrypted folders sent raw (they stay locked on the other server), status with overdue / out of space / unreachable notices, restore into a new folder, removal that also cleans up the other server (deferred while it is off). See [docs/backups.md](docs/backups.md). |
 | **Apps** | Browse the TrueNAS catalog with search and categories; one-click installs for curated apps through **install scripts** (requirements, questions, macros, folder preparation, see [docs/install-scripts.md](docs/install-scripts.md)); any other catalog app installs with TrueNAS defaults; start/stop, update (with restore-point snapshots), update all, uninstall with optional data removal. Choose the pool apps run from during setup and change it later (*Use for apps* on a pool): installed apps move along (the copy left on the old pool is removed after a week), and a new pool is used automatically when apps have none. Apps that can use a graphics card (Jellyfin, Plex, Immich…) get it with one switch, at install or later; Intel and AMD cards work as they are, NVIDIA cards need TrueNAS's NVIDIA driver, which ApexOs doesn't install. 11 curated scripts ship today: Jellyfin, Plex, Immich, Nextcloud, Syncthing, qBittorrent, Paperless-ngx, Navidrome, Sonarr, Radarr, Vaultwarden. |
@@ -62,6 +63,25 @@ For development with hot reload:
 ```bash
 pnpm dev             # server on :8080 (demo mode) + Vite on :5173
 ```
+
+## Previous versions
+
+Open **Files → a folder → Previous versions**. You can browse snapshots already on that folder,
+including local snapshots taken for backups. To start saving versions, choose **Hourly** (7 days)
+or **Daily** (30 days, 2 am server time) and select **Turn on**. ApexOs saves the first version
+immediately. Use **Save now** for extra versions on the same retention schedule.
+
+To recover a deleted item, pick a date before the deletion and open its old location. Download a
+file directly or choose **Restore** to copy it into the live directory where you opened Previous
+versions. **Restore folder** copies the directory you're viewing, including hidden files. If the name
+is taken, ApexOs adds a number. Restoring the entire folder creates a subfolder such as
+`Documents (restored)`. Separately stored child datasets aren't included.
+
+Automatic versions are off by default. Versions use space on the same pool as files change.
+Turning off the schedule keeps the expiration dates of saved versions. Turn it off before moving
+a location or converting a folder to encryption, then turn it back on afterwards. Deleting the
+top-level folder or losing the pool also loses its versions. Keep [backups](docs/backups.md)
+on another server for those cases.
 
 ## Use it with a real TrueNAS SCALE server
 

@@ -1359,6 +1359,32 @@ export interface FileListing {
   separate: boolean;
 }
 
+/** Local versions of one folder dataset. The hourly preset keeps 7 days, daily keeps 30. */
+export type VersionSchedule = 'off' | 'hourly' | 'daily';
+
+/** GET /api/files/versions?folder=, PUT { folder, schedule }, POST { folder } (save now). */
+export interface FileVersions {
+  schedule: VersionSchedule;
+  scheduleError: string | null;
+  hasChildDatasets: boolean;
+  versions: {
+    /** A snapshot name on this dataset, never a path. */
+    name: string;
+    createdAt: string | null;
+    source: 'versions' | 'backup' | 'truenas';
+  }[];
+}
+
+/** GET /api/files/versions/list?folder=&version=&path=… → FileListing. Downloads accept the same version. */
+/** POST /api/files/versions/restore → TaskStarted. Copies into a live directory, numbering conflicts. */
+export interface RestoreVersionRequest {
+  folder: string;
+  version: string;
+  /** Empty for the whole version. */
+  path: string;
+  destination: string;
+}
+
 /** How to handle a name that already exists at the destination. `ask` fails with 409 CONFLICT. */
 export type FileConflictMode = 'ask' | 'replace' | 'keep-both' | 'skip';
 

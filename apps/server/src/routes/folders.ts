@@ -51,6 +51,7 @@ export async function folderRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const folder = await getFolder(ctx, name);
     if (confirmName.trim() !== folder.name) throw new UserError('Type the folder name exactly to confirm.', 400, 'VALIDATION', { confirmName: 'Does not match' });
     if (folder.usedBy.length) throw new UserError(`This folder is in use by ${folder.usedBy.map((u) => u.name).join(', ')}.`, 409, 'IN_USE');
+    if (ctx.tasks.findRunning('files-restore', folder.name)) throw new UserError('Wait for the restore to finish first.', 409, 'BUSY');
     assertNotConverting(ctx, folder);
     assertFolderNotMoving(ctx, folder.dataset);
     const task = ctx.tasks.start({ type: 'folder-delete', title: `Deleting folder ${name}`, ref: name }, async () => {
