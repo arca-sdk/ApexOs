@@ -562,16 +562,16 @@ async function saveCurrent(ctx: AppContext): Promise<Saved> {
 /** Puts DNS servers and gateway back the way they were before the change (best effort). */
 async function restoreGlobals(client: TrueNasClient, saved: Saved): Promise<string[]> {
   const problems: string[] = [];
+  const failed = (field: string, err: unknown) => {
+    if (connectionLost(err)) throw err;
+    problems.push(`${field}: ${explain(err).message}`);
+  };
   const config = await client.call<TnNetConfig>('network.configuration.config');
   if (!sameList([config.nameserver1, config.nameserver2, config.nameserver3], saved.nameservers)) {
-    await client
-      .call('network.configuration.update', [padNameservers(saved.nameservers)])
-      .catch((err: Error) => problems.push(`DNS servers: ${explain(err).message}`));
+    await client.call('network.configuration.update', [padNameservers(saved.nameservers)]).catch((err) => failed('DNS servers', err));
   }
   if (config.ipv4gateway !== saved.gateway) {
-    await client
-      .call('network.configuration.update', [{ ipv4gateway: saved.gateway }])
-      .catch((err: Error) => problems.push(`gateway: ${explain(err).message}`));
+    await client.call('network.configuration.update', [{ ipv4gateway: saved.gateway }]).catch((err) => failed('gateway', err));
   }
   return problems;
 }
@@ -761,31 +761,38 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
     reason = `ApexOs couldn’t reach the server ${o.where} within ${seconds(timeout)}`;
   }
 
-  await t.step(STEP.restore, async () => {
-    // Rolling back an IP address can drop a second connection, even when the first reconnect worked.
-    const until = deadline + networkTimings.graceMs;
-    for (;;) {
-      if (!(await reach(ctx, o.urls.after, until, () => undefined))) {
-        throw new Error(`ApexOs can’t reach the server. TrueNAS automatically undoes unconfirmed interface changes after ${seconds(timeout)}. Check its screen or your router.`);
+  await t.step(STEP.restore, () => restoreAfterChange(ctx, o.saved, { urls: o.urls.after, deadline, verify: o.verify }));
+  return { ok: false, reason };
+}
+
+// Rolling back an address can drop a second connection at any point, including after checkin_waiting clears.
+async function restoreAfterChange(
+  ctx: AppContext,
+  saved: Saved,
+  change?: { urls: string[]; deadline: number; verify: ApplyOptions['verify'] },
+): Promise<void> {
+  const until = (change?.deadline ?? Date.now()) + networkTimings.graceMs;
+  const guidance = change ? ' Check the network in TrueNAS.' : '';
+  while (Date.now() < until && (await reach(ctx, change?.urls ?? [saved.url], until, () => undefined))) {
+    try {
+      const client = ctx.truenas.client();
+      if (change) {
+        if ((await client.call('interface.checkin_waiting')) !== null) {
+          await sleep(networkTimings.retryMs);
+          continue;
+        }
+        if (await client.call<boolean>('interface.has_pending_changes')) await client.call('interface.rollback');
+        if (await change.verify(client)) throw new Error('The new network settings are still active. Check them in TrueNAS before trying again.');
       }
-      try {
-        const client = ctx.truenas.client();
-        if ((await client.call('interface.checkin_waiting')) === null) break;
-      } catch (err) {
-        if (!connectionLost(err)) throw err;
-      }
-      if (Date.now() >= until) throw new Error('TrueNAS has not finished rolling back the network change.');
+      const problems = await restoreGlobals(client, saved);
+      if (problems.length) throw new Error(`Couldn’t restore the ${problems.join('; ')}.${guidance}`);
+      return;
+    } catch (err) {
+      if (!connectionLost(err)) throw err;
       await sleep(networkTimings.retryMs);
     }
-    const client = ctx.truenas.client();
-    if (await client.call<boolean>('interface.has_pending_changes')) await client.call('interface.rollback');
-    if (await o.verify(client)) {
-      throw new Error('The new network settings are still active. Check them in TrueNAS before trying again.');
-    }
-    const problems = await restoreGlobals(client, o.saved);
-    if (problems.length) throw new Error(`The connection settings are back, but restoring the ${problems.join('; ')} failed.`);
-  });
-  return { ok: false, reason };
+  }
+  throw new Error(`ApexOs couldn’t verify the previous settings.${guidance}`);
 }
 
 /** Remembers a new TrueNAS address so ApexOs uses it after a restart too. */
@@ -908,10 +915,11 @@ function startGlobalChange(ctx: AppContext, plan: { nameservers: string[] | null
           }
         });
       } catch (err) {
-        await t.step(STEP.restore, async () => {
-          const problems = await restoreGlobals(ctx.truenas.client(), saved);
-          if (problems.length) throw new Error(`Couldn’t restore the ${problems.join('; ')}. Check the settings in TrueNAS.`);
-        });
+        try {
+          await t.step(STEP.restore, () => restoreAfterChange(ctx, saved));
+        } catch (restoreError) {
+          throw new Error(`${explain(err).message} ${explain(restoreError).message} Check DNS and the gateway in TrueNAS.`);
+        }
         throw explain(err);
       }
     } finally {
