@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { FileCheckResponse, FileEntry, FileListing, FileRootsResponse, FileUploadResponse, Task } from '@apexos/api-types';
+import type { FileCheckResponse, FileEntry, FileListing, FileRootsResponse, FileUploadResponse, FileVersions, Task } from '@apexos/api-types';
 import { startMockTrueNas, type MockTrueNas } from '@apexos/mock-truenas';
 import { TrueNasClient, type UploadOptions } from '@apexos/truenas-client';
 import { buildApp, type AppContext } from '../src/app.ts';
@@ -97,9 +97,9 @@ function upload(
   });
 }
 
-function download(folder: string, path: string): Promise<{ status: number; headers: Record<string, unknown>; body: Buffer }> {
+function download(folder: string, path: string, version?: string): Promise<{ status: number; headers: Record<string, unknown>; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    request({ host: '127.0.0.1', port, path: `/api/files/download?${qs({ folder, path })}`, headers: { cookie } }, (res) => {
+    request({ host: '127.0.0.1', port, path: `/api/files/download?${qs({ folder, path, ...(version ? { version } : {}) })}`, headers: { cookie } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -562,11 +562,147 @@ describe('safety refusals', () => {
       const roots = await ok<FileRootsResponse>('GET', '/api/files');
       expect(roots.folders.find((f) => f.name === 'Photos')).toMatchObject({ locked: true, encrypted: true });
       expect(await refused('GET', `/api/files/list?${qs({ folder: 'Photos', path: '' })}`)).toMatchObject({ status: 423, code: 'LOCKED' });
+      expect(await refused('GET', '/api/files/versions?folder=Photos')).toMatchObject({ code: 'LOCKED' });
+      expect(await refused('PUT', '/api/files/versions', { folder: 'Photos', schedule: 'daily' })).toMatchObject({ code: 'LOCKED' });
+      expect(await refused('POST', '/api/files/versions/restore', { folder: 'Photos', version: 'older', path: '', destination: '' })).toMatchObject({ code: 'LOCKED' });
       const up = await upload({ folder: 'Photos', path: '', name: 'x.txt' }, [Buffer.from('x')]);
       expect(up.body.error?.code).toBe('LOCKED');
     } finally {
       client.call = call;
       photos.locked = false;
     }
+  });
+});
+
+describe('previous versions', () => {
+  const folder = 'HDDs/Documents';
+  const url = '/api/files/versions';
+  const versions = () => ok<FileVersions>('GET', `${url}?${qs({ folder })}`);
+  const browse = (version: string, path = '') => ok<FileListing>('GET', `${url}/list?${qs({ folder, version, path })}`);
+  const restore = (version: string, path: string, destination = '') =>
+    ok<{ task: Task }>('POST', `${url}/restore`, { folder, version, path, destination });
+
+  it('schedules local versions independently of backups and takes a first snapshot immediately', async () => {
+    const tn = ctx.truenas.client();
+    const backup = await tn.call<{ id: number }>('pool.snapshottask.create', [
+      { dataset: folder, recursive: true, naming_schema: 'apexosbk-test-%Y%m%d-%H%M%S', lifetime_value: 4, lifetime_unit: 'WEEK' },
+    ]);
+    await mock.runSnapshotTask(backup.id, Date.now() - 100_000);
+    expect(await versions()).toMatchObject({ schedule: 'off', hasChildDatasets: true, versions: [{ source: 'backup' }] });
+    expect(await refused('POST', url, { folder })).toMatchObject({ code: 'SCHEDULE_OFF' });
+    expect(await refused('PUT', url, { folder, schedule: 'invalid' })).toMatchObject({ code: 'VALIDATION' });
+    const first = await ok<FileVersions>('PUT', url, { folder, schedule: 'daily' });
+    expect(first).toMatchObject({ schedule: 'daily', versions: [{ source: 'versions', createdAt: expect.any(String) }, { source: 'backup' }] });
+    const initial = mock.state.snapshots.find((s) => s.name === first.versions[0]!.name)!;
+    expect(initial.removeAt).toBe(initial.createdAt + 30 * 86400_000);
+    const task = mock.state.snapshotTasks.find((t) => t.dataset === folder && t.id !== backup.id)!;
+    expect(task).toMatchObject({ lifetime_value: 30, lifetime_unit: 'DAY', recursive: false, enabled: true, schedule: { hour: '2' } });
+    await ok('PUT', url, { folder, schedule: 'hourly' });
+    expect(mock.state.snapshotTasks.filter((t) => t.dataset === folder)).toHaveLength(2);
+    expect(task).toMatchObject({ lifetime_value: 7, schedule: { hour: '*' } });
+    // Switching to a shorter schedule keeps the original version for its full 30 days.
+    await mock.runSnapshotTask(task.id, Date.now() + 8 * 86400_000);
+    expect((await versions()).versions).toContainEqual(first.versions[0]);
+    await mock.runSnapshotTask(task.id, Date.now() + 31 * 86400_000);
+    const pruned = await versions();
+    expect(pruned.versions).toHaveLength(2);
+    expect(pruned.versions[0]!.name).not.toBe(first.versions[0]!.name);
+    expect(pruned.versions[1]).toEqual(first.versions[1]);
+    expect(await ok<FileVersions>('POST', url, { folder })).toMatchObject({ schedule: 'hourly', versions: [{ source: 'versions' }, { source: 'versions' }, { source: 'backup' }] });
+    const manual = mock.state.snapshots.at(-1)!;
+    expect(manual.removeAt).toBe(manual.createdAt + 7 * 86400_000);
+    const off = await ok<FileVersions>('PUT', url, { folder, schedule: 'off' });
+    expect(off.schedule).toBe('off');
+    expect(off.versions).toHaveLength(3);
+    expect(mock.state.snapshotTasks.filter((t) => t.dataset === folder)).toMatchObject([{ id: backup.id, lifetime_unit: 'WEEK' }]);
+  });
+
+  it('browses frozen contents, downloads old bytes, and restores files, deleted trees and the whole version without overwriting', async () => {
+    const version = 'manual-test';
+    const path = 'Drafts/Notes.txt';
+    const original = Buffer.from('before the edit');
+    await upload({ folder, name: path }, [original]);
+    await ctx.truenas.client().call('pool.snapshot.create', [{ dataset: folder, name: version }]);
+    await upload({ folder, name: path, conflict: 'replace' }, [Buffer.from('after')]);
+    expect((await versions()).versions[0]).toMatchObject({ name: version, source: 'truenas' });
+    expect((await browse(version, 'Drafts')).entries).toMatchObject([{ path, size: original.length }]);
+    expect((await download(folder, path, version)).body).toEqual(original);
+    // Only root can traverse this destination. Publishing must not change its permissions.
+    const dir = '/mnt/HDDs/Documents/Drafts';
+    mock.state.fs.owners[dir] = { uid: 0, gid: 0, mode: 0o700 };
+    expect((await done(await restore(version, path, 'Drafts'))).type).toBe('files-restore');
+    expect(mock.state.fs.owners[dir]).toEqual({ uid: 0, gid: 0, mode: 0o700 });
+    expect((await download(folder, 'Drafts/Notes (1).txt')).body).toEqual(original);
+    expect((await download(folder, path)).body.toString()).toBe('after');
+    await done(await ok('POST', '/api/files/delete', { folder, paths: ['Drafts'] }));
+    expect((await browse(version)).entries.map((e) => e.name)).toContain('Drafts');
+    await done(await restore(version, 'Drafts'));
+    expect(await names(folder, 'Drafts')).toEqual(['Notes.txt']);
+    expect((await download(folder, path)).body).toEqual(original);
+    await done(await restore(version, ''));
+    expect((await download(folder, 'Documents (restored)/Drafts/Notes.txt')).body).toEqual(original);
+    expect(await names(folder, 'Documents (restored)')).not.toContain('Scans');
+    expect(mock.state.fs.nodes.some((n) => n.path.includes('.apexos-restore-'))).toBe(false);
+  });
+
+  it('leaves a competing file untouched when a name is taken during restore, and cleans up the staged copy', async () => {
+    const version = 'race-test';
+    await upload({ folder, name: 'Race/Notes.txt' }, [Buffer.from('single file')]);
+    await ctx.truenas.client().call('pool.snapshot.create', [{ dataset: folder, name: version }]);
+    const run = ctx.host.run;
+    const target = '/mnt/HDDs/Documents/Notes.txt';
+    ctx.host.run = (binary, args, opts) => {
+      if (binary === 'mv' && args.at(-1) === target) {
+        mock.state.fs.nodes.push({ path: target, type: 'FILE', size: 999, mtime: Date.now() });
+      }
+      return run(binary, args, opts);
+    };
+    try {
+      const task = await settled(await restore(version, 'Race/Notes.txt'));
+      expect(task).toMatchObject({ status: 'failed', error: expect.stringMatching(/destination changed/i) });
+      expect(mock.state.fs.nodes.find((n) => n.path === target)?.size).toBe(999);
+      expect(mock.state.fs.nodes.some((n) => n.path.includes('.apexos-restore-'))).toBe(false);
+    } finally {
+      ctx.host.run = run;
+    }
+  });
+
+  it('excludes backup storage and removes the local schedule with a deleted folder', async () => {
+    const tn = ctx.truenas.client();
+    const privateRoot = 'HDDs/apexos-backups';
+    const personal = 'HDDs/TempVersions';
+    for (const name of [privateRoot, personal]) await tn.call('pool.dataset.create', [{ name }]);
+    expect((await ok<FileRootsResponse>('GET', '/api/files')).folders.map((f) => f.dataset)).not.toContain(privateRoot);
+    expect(await refused('GET', `${url}?${qs({ folder: privateRoot })}`)).toMatchObject({ code: 'NOT_FOUND' });
+    expect(await refused('PUT', url, { folder: privateRoot, schedule: 'daily' })).toMatchObject({ code: 'NOT_FOUND' });
+    await ok('PUT', url, { folder: personal, schedule: 'hourly' });
+    expect(mock.state.snapshotTasks.some((t) => t.dataset === personal)).toBe(true);
+    const deleting = await ok<{ task: Task }>('DELETE', '/api/folders/tempversions', { confirmName: 'TempVersions' });
+    expect(deleting.task.ref).toBe('TempVersions');
+    await done(deleting);
+    expect(mock.state.snapshotTasks.some((t) => t.dataset === personal)).toBe(false);
+    expect(mock.state.snapshots.some((s) => s.dataset === personal)).toBe(false);
+  });
+
+  it('rejects symlinks, traversal, child datasets, expired versions and versions from other folders', async () => {
+    const version = 'guard-test';
+    mock.state.fs.nodes.push({ path: '/mnt/HDDs/Documents/shortcut', type: 'SYMLINK', size: 2, mtime: Date.now(), target: '/mnt/HDDs/Photos' });
+    await ctx.truenas.client().call('pool.snapshot.create', [{ dataset: folder, name: version }]);
+    const start = hostCalls.length;
+    const req = { folder, version, path: 'Drafts', destination: '' };
+    for (const bad of ['..', '../other', 'HDDs/Photos@guard-test', '.zfs', 'a/b']) {
+      expect(await refused('GET', `${url}/list?${qs({ folder, version: bad })}`)).toMatchObject({ code: 'INVALID_VERSION' });
+    }
+    for (const path of ['shortcut', 'shortcut/2024', 'Scans', '../Photos', '.zfs/snapshot/guard-test']) {
+      await refused('GET', `${url}/list?${qs({ folder, version, path })}`);
+      await refused('POST', `${url}/restore`, { ...req, path });
+      await refused('POST', `${url}/restore`, { ...req, destination: path });
+    }
+    expect((await download(folder, 'shortcut/IMG_4821.HEIC', version)).status).toBe(400);
+    expect(await refused('POST', `${url}/restore`, { ...req, folder: 'Photos' })).toMatchObject({ code: 'VERSION_GONE' });
+    await ctx.truenas.client().call('pool.snapshot.delete', [`${folder}@${version}`]);
+    expect(await refused('POST', `${url}/restore`, req)).toMatchObject({ code: 'VERSION_GONE' });
+    expect((await download(folder, 'Drafts/Notes.txt', version)).status).toBe(404);
+    expect(hostCalls).toHaveLength(start);
   });
 });

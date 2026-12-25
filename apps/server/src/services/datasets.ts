@@ -6,6 +6,9 @@ import type { ConversionDuration } from '@apexos/api-types';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import type { TnDataset, TnProperty } from '../truenas/types.ts';
 
+/** Reserved for the non-recursive Previous versions schedule on a folder dataset. */
+export const VERSION_SCHEMA = 'apexos-versions-%Y%m%d-%H%M%S';
+
 /** Assumed copy speed for duration estimates. */
 const COPY_BYTES_PER_SEC = 150e6;
 /** Most entries the post-copy check compares file by file (the snapshot comparison always runs). */

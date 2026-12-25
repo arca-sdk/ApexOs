@@ -285,6 +285,8 @@ async function replicateTree(mock: Mock, job: JobControl, task: LocalOnetime, so
       await job.sleep(Math.min(12, Math.max(3, Math.ceil(snap.referenced / (100 * GiB)))));
       const copy: SnapshotState = {
         id: `${step.dst}@${snap.name}`,
+        files: structuredClone(snap.files),
+        removeAt: snap.removeAt,
         dataset: step.dst,
         name: snap.name,
         createtxg: mock.nextTxg(),

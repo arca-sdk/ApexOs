@@ -4,6 +4,7 @@
  * rename, move/copy, delete, upload, download). Moves, copies and deletes run as server tasks; their
  * progress shows here and in the task tray.
  */
+import { useRoute, useRouter } from 'vue-router';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import {
   ArrowUp,
@@ -14,6 +15,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderUp,
+  History,
   Pencil,
   RefreshCw,
   SlidersHorizontal,
@@ -29,13 +31,22 @@ import DestinationDialog from './DestinationDialog.vue';
 import FileDetails from './FileDetails.vue';
 import FileList from './FileList.vue';
 import NameDialog from './NameDialog.vue';
+import VersionsDialog from './VersionsDialog.vue';
 import { downloadAll, itemsLabel, joinPath, parentPath, SORT_LABELS, viewPrefs } from './files.ts';
 import { filesFromDrop, filesFromInput, onUploaded, queueUpload, uploadErrorText } from './uploads.ts';
 
 const props = defineProps<{ root: FileRoot; path: string }>();
 const emit = defineEmits<{ navigate: [path: string] }>();
 
+const route = useRoute();
+const router = useRouter();
 const PAGE = 200;
+
+function closeVersions(started?: TaskStarted) {
+  if (started) track(started);
+  const { versions: _versions, ...query } = route.query;
+  void router.replace({ query });
+}
 
 const listing = ref<FileListing | null>(null);
 const entries = ref<FileEntry[]>([]);
@@ -125,6 +136,8 @@ watch(
   () => {
     selected.value = [];
     entries.value = [];
+    listing.value = null;
+    loadError.value = null;
     opError.value = null;
     notice.value = null;
     void load({ keepSelection: false });
@@ -177,7 +190,7 @@ watch(
 );
 
 function doneVerb(stem: string): string {
-  return { Mov: 'Moved', Copy: 'Copied', Delet: 'Deleted' }[stem] ?? `${stem}ed`;
+  return { Mov: 'Moved', Copy: 'Copied', Delet: 'Deleted', Restor: 'Restored' }[stem] ?? `${stem}ed`;
 }
 
 function track(started: TaskStarted) {
@@ -289,7 +302,7 @@ const deleteMessage = computed(() => {
   const items = dialog.value.items;
   const what = items.length === 1 ? `“${items[0]!.name}”` : itemsLabel(items.length);
   const folders = items.some((i) => i.type === 'folder') ? ' Folders are deleted with everything inside them.' : '';
-  return `${what} will be deleted from the server for good. There’s no trash to restore from.${folders}`;
+  return `${what} will be deleted. You can only recover items saved in a previous version or backup.${folders}`;
 });
 
 // ---- uploads ----
@@ -445,6 +458,10 @@ watch(selected, (sel) => {
           <span v-else class="crumb-current" aria-current="location">{{ c.name }}</span>
         </li>
       </ol>
+      <span class="spacer" />
+      <RouterLink class="btn small" :to="{ query: { ...route.query, versions: '1' } }" replace aria-haspopup="dialog">
+        <History :size="16" /> Previous versions
+      </RouterLink>
     </nav>
 
     <div class="row wrap toolbar" role="toolbar" aria-label="File actions">
@@ -542,6 +559,15 @@ watch(selected, (sel) => {
 
     <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" :label="menu.label" @select="runAction" @close="menu = null" />
 
+    <VersionsDialog
+      v-if="route.query.versions === '1' && (listing || loadError)"
+      :key="path"
+      :root="root"
+      :start-path="listing && !listing.separate ? path : ''"
+      @started="closeVersions"
+      @close="closeVersions()"
+    />
+
     <NameDialog
       v-if="dialog?.kind === 'mkdir'"
       title="New folder"
@@ -595,6 +621,7 @@ watch(selected, (sel) => {
 
 <style scoped>
 .crumb-bar {
+  flex-wrap: wrap;
   --gap: 10px;
   min-width: 0;
 }

@@ -20,7 +20,9 @@ import {
   uploadFile,
   uploadLimit,
 } from '../services/files.ts';
+import { changeVersions, listVersionDirectory, listVersions, openVersionDownload, restoreVersion } from '../services/versions.ts';
 
+const version = z.string().min(1).max(255);
 const folder = z.string().min(1).max(300);
 const relPath = z.string().max(8_000);
 const flag = z
@@ -51,6 +53,18 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext): Promise
 
   app.get('/api/files/list', async (req) => listDirectory(ctx, listQuery.parse(req.query)));
 
+  app.get('/api/files/versions', async (req) => listVersions(ctx, z.object({ folder }).parse(req.query).folder));
+  app.put('/api/files/versions', async (req) => {
+    const body = z.object({ folder, schedule: z.enum(['off', 'hourly', 'daily']) }).parse(req.body);
+    return changeVersions(ctx, body.folder, body.schedule);
+  });
+  app.post('/api/files/versions', async (req) => changeVersions(ctx, z.object({ folder }).parse(req.body).folder, 'now'));
+  app.get('/api/files/versions/list', async (req) => listVersionDirectory(ctx, listQuery.extend({ version }).parse(req.query)));
+  app.post('/api/files/versions/restore', async (req) => {
+    const body = z.object({ folder, version, path: relPath, destination: relPath }).parse(req.body);
+    return { task: await restoreVersion(ctx, body) };
+  });
+
   app.post('/api/files/check', async (req) =>
     checkNames(ctx, z.object({ folder, path: relPath, names: z.array(z.string()).max(1_000) }).parse(req.body)),
   );
@@ -80,7 +94,8 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext): Promise
   });
 
   app.get('/api/files/download', async (req, reply) => {
-    const dl = await openDownload(ctx, z.object({ folder, path: relPath.min(1) }).parse(req.query));
+    const q = z.object({ folder, path: relPath.min(1), version: version.optional() }).parse(req.query);
+    const dl = q.version ? await openVersionDownload(ctx, { ...q, version: q.version }) : await openDownload(ctx, q);
     // Pass the bytes through, but only finish the response once TrueNAS confirms the job succeeded and
     // exactly the expected number of bytes arrived; otherwise the browser sees a failed download.
     const out = new PassThrough();

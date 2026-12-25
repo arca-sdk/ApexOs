@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import { newEncryption } from '../src/encryption.ts';
 import { startMockTrueNas, type MockTrueNas } from '../src/index.ts';
@@ -191,6 +191,35 @@ describe('replication between two simulators', () => {
     await p.ca.job('replication.run', [repl.id]);
     expect(onB()).not.toContain(first.name);
     expect(onB()).toHaveLength(2);
+  });
+
+  it('keeps expired snapshots held for replication until a newer copy is sent', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const p = await pair();
+      const { repl } = await pushTask(p, 'Documents', { auto: false, exclude: null });
+      const dataset = 'HDDs/Documents';
+      const child = `${dataset}/Scans`;
+      const first = 'apexosbk-b-20261201-023000';
+      const second = 'apexosbk-b-20261202-023000';
+      for (const name of [first, second, 'unrelated']) {
+        await p.ca.call('pool.snapshot.create', [{ dataset, name }]);
+        p.a.state.snapshots.at(-1)!.removeAt = Date.now() - 1;
+      }
+      await p.ca.call('pool.snapshot.create', [{ dataset: child, name: first }]);
+      p.a.state.snapshots.at(-1)!.removeAt = Date.now() - 1;
+      const names = (id = dataset) => p.a.state.snapshots.filter((s) => s.dataset === id).map((s) => s.name);
+      vi.advanceTimersByTime(15_000);
+      expect(names()).toEqual([first, second]);
+      expect(names(child)).toEqual([first]);
+      await p.ca.call('replication.update', [repl.id, { exclude: [child] }]);
+      await p.ca.job('replication.run', [repl.id]);
+      vi.advanceTimersByTime(15_000);
+      expect(names()).toEqual([second]);
+      expect(names(child)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts bound auto replications after a scheduled snapshot', async () => {

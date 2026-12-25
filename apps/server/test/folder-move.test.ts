@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { FolderMove, FoldersResponse, LocationMoveCheck, LocationPreferenceId, Task } from '@apexos/api-types';
+import type { FileListing, FileVersions, FolderMove, FoldersResponse, LocationMoveCheck, LocationPreferenceId, Task } from '@apexos/api-types';
 import { startMockTrueNas, type MockTrueNas } from '@apexos/mock-truenas';
 import { buildApp, type AppContext } from '../src/app.ts';
 import { Bus } from '../src/lib/bus.ts';
@@ -111,6 +111,11 @@ describe('moving a location to another pool', () => {
   });
 
   it('moves the folder, its share, the locations inside it and the apps using it', async () => {
+    await ok('PUT', '/api/files/versions', { folder: 'HDDs/Photos', schedule: 'daily' });
+    expect((await ok<LocationMoveCheck>('GET', '/api/locations/Photos/move')).blockers).toMatchObject([
+      { code: 'SNAPSHOT_TASKS', message: expect.stringContaining('Previous versions') },
+    ]);
+    await ok('PUT', '/api/files/versions', { folder: 'HDDs/Photos', schedule: 'off' });
     const started = await ok<{ task: Task }>('POST', '/api/locations/Photos/move', { pool: 'SSDs' });
     expect(started.task.title).toBe('Moving Photos to SSDs');
     // One move at a time, and the folder can't be changed meanwhile.
@@ -123,6 +128,10 @@ describe('moving a location to another pool', () => {
 
     expect(await datasetIds('SSDs/Photos')).toEqual(expect.arrayContaining(['SSDs/Photos']));
     expect(await datasetIds('HDDs/Photos')).toEqual([]);
+    const history = await ok<FileVersions>('GET', '/api/files/versions?folder=SSDs/Photos');
+    const version = history.versions.find((v) => v.source === 'versions')!;
+    const saved = await ok<FileListing>('GET', `/api/files/versions/list?folder=SSDs/Photos&version=${version.name}&path=2025`);
+    expect(saved.entries.map((e) => e.name)).toContain('Beach day');
     expect(await datasetIds('HDDs/.apexos-moved-Photos-')).toHaveLength(1);
     expect(await share('Photos')).toMatchObject({ path: '/mnt/SSDs/Photos', enabled: true });
     expect((await tn<{ name: string }[]>('filesystem.listdir', ['/mnt/SSDs/Photos/2025'])).map((e) => e.name)).toContain('Beach day');

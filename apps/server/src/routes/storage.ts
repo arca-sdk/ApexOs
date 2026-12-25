@@ -5,6 +5,7 @@ import type { AppContext } from '../app.ts';
 import { UserError } from '../lib/errors.ts';
 import { estimateLayout, planPools } from '../lib/layout.ts';
 import { adoptPoolForApps, startOldAppDataRemoval, withOldAppData } from '../services/apps-pool.ts';
+import { listRoots } from '../services/files.ts';
 import { withDataErrors } from '../services/pool-errors.ts';
 import { importablePools, invalidateImportable } from '../services/setup.ts';
 import {
@@ -89,6 +90,12 @@ export async function storageRoutes(app: FastifyInstance, ctx: AppContext): Prom
     }
     if (pool.isAppsPool && Object.keys(ctx.store.get().apps).length) {
       throw new UserError('Your apps run from this pool. Move them to another pool (Use for apps on that pool) or uninstall them first.', 409, 'IN_USE');
+    }
+    if (ctx.tasks.findRunning('files-restore')) {
+      const { folders } = await listRoots(ctx);
+      if (folders.some((f) => f.pool === pool.name && ctx.tasks.findRunning('files-restore', f.name))) {
+        throw new UserError('Wait for the restore to finish first.', 409, 'BUSY');
+      }
     }
     const task = ctx.tasks.start({ type: 'pool-delete', title: `Erasing pool ${pool.displayName}`, ref: pool.displayName }, async () => {
       await deletePool(ctx, pool);

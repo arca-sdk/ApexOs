@@ -5,14 +5,15 @@
  * How it works, using only public API calls:
  * - A hidden service account (`apexos_helper`: no password, no shell, no SMB) is allowed to `sudo`
  *   exactly the binaries in ALLOWED_BINARIES.
- * - Each run creates a disabled cron job for that account, runs it once with `cronjob.run`, reads the
- *   job's log through `core.job_download_logs`, and deletes the cron job again.
- * - Running as the helper (which has no e-mail address) instead of root also stops TrueNAS from mailing
- *   the command output to root.
+ * - Each run creates a disabled cron job, runs it once with `cronjob.run` and deletes it again.
+ *   Commands with output use the helper (no e-mail address) and `core.job_download_logs`.
+ * - Only the fixed restore rename runs directly as root so it can enter owner-only directories.
+ *   It suppresses output and uses the job status.
  *
- * Safety: callers pass an argv array; every argument is validated (no NUL/newline) and single-quoted,
- * and only allow-listed absolute binary paths are ever invoked, so arguments can never become shell syntax.
+ * Safety: callers pass an argv array. Only fixed commands run, and every variable argument is
+ * validated (no NUL/newline) and single-quoted so it can never become shell syntax.
  */
+import { posix } from 'node:path';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import type { TrueNasManager } from './truenas.ts';
 
@@ -27,6 +28,12 @@ export const ALLOWED_BINARIES = {
 } as const;
 
 export type HostBinary = keyof typeof ALLOWED_BINARIES;
+
+interface HostOptions {
+  timeoutMs?: number;
+  /** For a no-clobber rename, pin and verify the target directory inside the host job. */
+  moveInto?: { dev: number; inode: number };
+}
 
 export interface HostResult {
   /** Combined stdout and stderr of the command. */
@@ -54,10 +61,25 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The single shell line run by cron: markers around the command so its output and exit status can be found in the log. */
-export function buildCommandLine(binary: HostBinary, args: string[]): string {
+/** The single shell line run by cron. Only regular helper jobs need log markers. */
+export function buildCommandLine(binary: HostBinary, args: string[], moveInto?: HostOptions['moveInto']): string {
   const path = ALLOWED_BINARIES[binary];
   if (!path) throw new HostCommandError(`Binary ${binary} is not allowed`);
+  if (moveInto) {
+    const stage = args[3] ?? '';
+    const target = args[4] ?? '';
+    const rename = binary === 'mv' && args.length === 5 && args[0] === '-n' && args[1] === '-T' && args[2] === '--';
+    const staged = posix.isAbsolute(stage) && posix.normalize(stage) === stage && /^\.apexos-restore-[a-f0-9-]{36}$/.test(posix.basename(stage));
+    if (!rename || !staged || !target.startsWith(`${posix.dirname(stage)}/`) || posix.normalize(target) !== target || target.endsWith('/')) {
+      throw new HostCommandError('A pinned move requires a staged restore and a target inside the same folder');
+    }
+    // Pin the directory before checking its identity. Only the leaf is looked up afterwards.
+    // Group the whole operation so TrueNAS redirects even errors from cd and stat.
+    const dir = shellQuote(posix.dirname(target));
+    const identity = shellQuote(`${moveInto.dev}:${moveInto.inode}`);
+    const leaf = shellQuote(`./${posix.basename(target)}`);
+    return `( cd -P ${dir} && [ "$(pwd -P)" = ${dir} ] && [ "$(/usr/bin/stat -c %d:%i .)" = ${identity} ] && ${path} -n -T -- ${shellQuote(stage)} ${leaf} )`;
+  }
   const quoted = args.map(shellQuote).join(' ');
   return `echo ${BEGIN}; sudo -n ${path}${quoted ? ` ${quoted}` : ''} 2>&1; echo ${END} $?`;
 }
@@ -80,18 +102,20 @@ export class HostCommands {
   constructor(private readonly truenas: TrueNasManager) {}
 
   /** Runs one allow-listed binary on the host. Runs are serialized. */
-  run(binary: HostBinary, args: string[], opts: { timeoutMs?: number } = {}): Promise<HostResult> {
-    const line = buildCommandLine(binary, args);
-    const next = this.queue.then(() => this.execute(line, opts.timeoutMs ?? 120_000));
+  run(binary: HostBinary, args: string[], opts: HostOptions = {}): Promise<HostResult> {
+    const { moveInto, timeoutMs = 120_000 } = opts;
+    const line = buildCommandLine(binary, args, moveInto);
+    const next = this.queue.then(() => this.execute(line, timeoutMs, !!moveInto));
     this.queue = next.catch(() => undefined);
     return next;
   }
 
   /** Like `run`, but throws when the command exits non-zero. */
-  async runChecked(binary: HostBinary, args: string[], opts: { timeoutMs?: number } = {}): Promise<string> {
+  async runChecked(binary: HostBinary, args: string[], opts: HostOptions = {}): Promise<string> {
     const result = await this.run(binary, args, opts);
     if (result.code !== 0) {
       const detail = result.output.trim().split('\n').slice(-3).join(' ');
+      if (opts.moveInto) throw new HostCommandError('Couldn’t finish the restore. Check that the destination still exists and is writable.', result);
       throw new HostCommandError(`${binary} failed (exit ${result.code})${detail ? `: ${detail}` : ''}`, result);
     }
     return result.output;
@@ -124,23 +148,24 @@ export class HostCommands {
     this.helperReady = client;
   }
 
-  private async execute(line: string, timeoutMs: number): Promise<HostResult> {
+  private async execute(line: string, timeoutMs: number, publishRestore: boolean): Promise<HostResult> {
     const client = this.truenas.client();
-    await this.ensureHelper(client);
+    if (!publishRestore) await this.ensureHelper(client);
     const cron = await client.call<{ id: number }>('cronjob.create', [
       {
         command: line,
-        user: HELPER_USER,
+        user: publishRestore ? 'root' : HELPER_USER,
         description: 'ApexOs helper (temporary; removed automatically)',
         enabled: false,
-        stdout: false,
-        stderr: false,
+        stdout: publishRestore,
+        stderr: publishRestore,
         schedule: { minute: '00', hour: '00', dom: '1', month: '1', dow: '*' },
       },
     ]);
     try {
       const jobId = await client.call<number>('cronjob.run', [cron.id, false]);
-      const job = await withTimeout(client.waitForJob(jobId), timeoutMs, 'The command on the server took too long');
+      const job = await withTimeout(client.waitForJob(jobId, undefined, 'cronjob.run'), timeoutMs, 'The command on the server took too long');
+      if (publishRestore) return { code: job.state === 'SUCCESS' ? 0 : 1, output: '' };
       let log: string | null = null;
       try {
         const url = await client.call<string>('core.job_download_logs', [jobId, 'apexos-helper.log', true]);

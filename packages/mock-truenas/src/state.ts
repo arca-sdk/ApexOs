@@ -213,6 +213,10 @@ export interface DatasetEncryptionState {
 }
 
 export interface SnapshotState {
+  /** Frozen nodes relative to this dataset's mountpoint, excluding child datasets. */
+  files?: FsNode[];
+  /** Expiration retained when a schedule is edited or removed with fixate_removal_date. */
+  removeAt?: number;
   id: string;
   dataset: string;
   name: string;

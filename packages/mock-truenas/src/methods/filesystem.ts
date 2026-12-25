@@ -16,6 +16,7 @@ import {
   poolAllocated,
   poolSize,
   resolveProp,
+  snapshotView,
 } from '../storage.ts';
 import { argObj, isObj, seeded, type Obj } from '../util.ts';
 
@@ -219,7 +220,7 @@ export function registerFilesystem(mock: Mock): void {
   const { server } = mock;
 
   server.method('filesystem.stat', (p) => {
-    const { state } = mock;
+    const state = snapshotView(mock.state, p[0]);
     const path = requirePath(state, p[0], 'filesystem.stat.path');
     const e = fsEntry(state, path);
     const node = state.fs.nodes.find((n) => n.path === path);
@@ -243,7 +244,7 @@ export function registerFilesystem(mock: Mock): void {
       nlink: e.type === 'DIRECTORY' ? 2 : 1,
       acl: e.acl,
       is_mountpoint: e.is_mountpoint,
-      is_ctldir: false,
+      is_ctldir: state !== mock.state,
       attributes: [],
       user: userName(state, e.uid as number),
       group: groupName(state, e.gid as number),
@@ -251,7 +252,7 @@ export function registerFilesystem(mock: Mock): void {
   });
 
   server.method('filesystem.listdir', (p) => {
-    const { state } = mock;
+    const state = snapshotView(mock.state, p[0]);
     const path = requirePath(state, p[0], 'filesystem.listdir.path');
     if (pathKind(state, path) !== 'DIRECTORY') throw callError('ENOTDIR', `${path}: not a directory`);
     const entries = pathInLockedDataset(state, path) ? [] : childrenOf(state, path).map((c) => fsEntry(state, c));

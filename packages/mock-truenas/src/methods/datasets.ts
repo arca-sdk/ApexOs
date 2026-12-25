@@ -3,6 +3,7 @@ import { callError, queryFilter, validationError, validationErrors } from '../rp
 import type { DatasetShareType, DatasetState, SnapshotState } from '../state.ts';
 import {
   addDataset,
+  captureFiles,
   datasetUsed,
   descendants,
   getDataset,
@@ -265,6 +266,8 @@ export function registerDatasets(mock: Mock): void {
     const mp = mountpoint(ds);
     const under = (path: string) => path === mp || path.startsWith(`${mp}/`) || mp.startsWith(`${path}/`);
     const out: Obj[] = [];
+    const tasks = state.snapshotTasks.filter((t) => t.enabled && (t.dataset === ds.id || t.dataset.startsWith(`${ds.id}/`)));
+    if (tasks.length) out.push({ type: 'Snapshot Task', service: null, attachments: tasks.map((t) => t.dataset) });
     const shares = state.shares.filter((s) => under(s.path)).map((s) => s.name);
     if (shares.length) out.push({ type: 'SMB Share', service: 'cifs', attachments: shares });
     const apps = state.apps
@@ -306,6 +309,7 @@ export function registerDatasets(mock: Mock): void {
       if (exclude.includes(t.id) || state.snapshots.some((s) => s.id === `${t.id}@${name}`)) continue;
       const snap: SnapshotState = {
         id: `${t.id}@${name}`,
+        files: captureFiles(state, t),
         dataset: t.id,
         name,
         createtxg: mock.nextTxg(),

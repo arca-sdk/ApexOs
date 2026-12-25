@@ -4,9 +4,10 @@
  * The file commands act on the simulated file tree (`src/files.ts`).
  */
 import type { Mock } from './context.ts';
-import { cpCommand, mvCommand, parseRm, rmPath } from './files.ts';
+import { cpCommand, mvCommand, parseRm, pathInode, rmPath } from './files.ts';
 import type { DiskState, PoolState, SmartState, UserState } from './state.ts';
-import { diskById, diskByName, emitPool, partName, poolLeaves } from './storage.ts';
+import { datasetContaining, diskById, diskByName, emitPool, ownerOf, partName, pathKind, poolLeaves } from './storage.ts';
+import { seeded } from './util.ts';
 
 interface Token {
   value: string;
@@ -119,6 +120,27 @@ export function runShell(mock: Mock, username: string, line: string): ShellResul
 
 function runCommand(mock: Mock, user: UserState, argv: string[]): ShellResult {
   const [cmd, ...rest] = argv;
+  if (cmd === '(' && rest.at(-1) === ')') return runCommand(mock, user, rest.slice(0, -1));
+  // The restore helper pins the physical working directory, then checks its device and inode.
+  if (cmd === 'cd' && rest[0] === '-P') {
+    const dir = rest[1]!;
+    const ds = datasetContaining(mock.state, dir);
+    const node = mock.state.fs.nodes.find((n) => n.path === dir);
+    const dev = ds ? Math.floor(seeded(ds.id) * 10000) + 100 : 30;
+    const identity = `${dev}:${node?.inode ?? pathInode(dir)}`;
+    const leaf = rest.at(-1)!;
+    const physical = dir.split('/').every((_, i, parts) => {
+      if (!i) return true;
+      const path = parts.slice(0, i + 1).join('/');
+      const owner = ownerOf(mock.state, path);
+      return pathKind(mock.state, path) === 'DIRECTORY' && (user.uid === 0 || user.uid === owner.uid || (owner.mode & 0o001) !== 0);
+    });
+    const guard = ['-P', dir, '&&', '[', '$(pwd -P)', '=', dir, ']', '&&', '[', '$(/usr/bin/stat -c %d:%i .)', '=', identity, ']', '&&'];
+    if (!physical || guard.some((arg, i) => rest[i] !== arg) || !/^\.\/[^/]+$/.test(leaf)) {
+      return { output: '', code: 1 };
+    }
+    return runCommand(mock, user, [...rest.slice(guard.length, -1), dir + leaf.slice(1)]);
+  }
   if (cmd === 'echo') return { output: `${rest.join(' ')}\n`, code: 0 };
   if (cmd === 'true') return { output: '', code: 0 };
   let args = rest;
