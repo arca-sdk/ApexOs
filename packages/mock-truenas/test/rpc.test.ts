@@ -100,6 +100,10 @@ describe('TrueNasClient against the mock JSON-RPC server', () => {
     await setup();
     const { finish, result } = await watchJob();
     await disconnect();
+    // The first reconnect also drops, this time during boot verification.
+    server.method('system.boot_id', () => server.dropConnections());
+    await expect(client.connect()).rejects.toThrow(/closed/);
+    server.method('system.boot_id', () => server.bootId);
     const refreshed = once(client, 'job');
     await client.connect();
     await refreshed;
@@ -119,11 +123,23 @@ describe('TrueNasClient against the mock JSON-RPC server', () => {
     first.finish();
     const second = await watchJob();
     await disconnect();
-    server.getJob(second.id)!.method = 'other.job';
+    server.getJob(second.id)!.time_started.$date += 1000;
     const reused = expect(second.result).rejects.toThrow(/reused/);
     await client.connect();
     await reused;
     second.finish();
+  });
+
+  it('checks the submitted method even if disconnected before the first job update', async () => {
+    await setup();
+    server.method('test.start', () => 42);
+    server.method('core.get_jobs', () => server.dropConnections());
+    const closed = once(client, 'disconnected');
+    const result = expect(client.job('test.start')).rejects.toThrow(/reused/);
+    await closed;
+    server.method('core.get_jobs', () => [{ id: 42, method: 'other.job', state: 'SUCCESS' }]);
+    await client.connect();
+    await result;
   });
 
   it('rejects all listeners if the job has disappeared during a disconnect', async () => {

@@ -122,6 +122,7 @@ interface JobWaiter {
 
 interface JobWatch {
   waiters: JobWaiter[];
+  expectedMethod?: string;
   last?: Job;
   recoveryTimer?: NodeJS.Timeout;
 }
@@ -201,7 +202,7 @@ export class TrueNasClient extends EventEmitter {
   /** Calls a job-based method and resolves with the job result once it finishes. */
   async job<T = unknown>(method: string, params: unknown[] = [], onProgress?: (job: Job) => void): Promise<T> {
     const jobId = await this.call<number>(method, params);
-    const job = await this.waitForJob(jobId, onProgress);
+    const job = await this.waitForJob(jobId, onProgress, method);
     if (job.state !== 'SUCCESS') {
       throw new TrueNasError(job.error ?? `Job ${method} ${job.state.toLowerCase()}`, {
         errname: job.exc_info?.type,
@@ -212,19 +213,24 @@ export class TrueNasClient extends EventEmitter {
     return job.result as T;
   }
 
-  async waitForJob(jobId: number, onProgress?: (job: Job) => void): Promise<Job> {
+  async waitForJob(jobId: number, onProgress?: (job: Job) => void, expectedMethod?: string): Promise<Job> {
     if (!this.ready) await this.connect();
     const known = this.recentJobs.get(jobId);
+    const existing = this.jobWatches.get(jobId);
+    const method = existing?.expectedMethod ?? known?.method;
+    if (expectedMethod && method && method !== expectedMethod) {
+      throw new TrueNasConnectionError(`TrueNAS reused job number ${jobId}. Check TrueNAS before trying again.`);
+    }
     if (known && FINAL_JOB_STATES.has(known.state)) return known;
 
     return new Promise<Job>((resolve, reject) => {
       const waiter = { resolve, reject, onProgress };
-      const existing = this.jobWatches.get(jobId);
       if (existing) {
+        existing.expectedMethod ??= expectedMethod;
         existing.waiters.push(waiter);
         return;
       }
-      const watch = { waiters: [waiter], last: known };
+      const watch = { waiters: [waiter], expectedMethod, last: known };
       this.jobWatches.set(jobId, watch);
       void this.refreshJob(jobId, watch);
     });
@@ -463,9 +469,13 @@ export class TrueNasClient extends EventEmitter {
     try {
       await this.authenticate();
       if (this.options.reconnect !== false) {
-        const boot = await this.send<string>('system.boot_id').catch(() => undefined);
+        const boot = await this.send<string>('system.boot_id').catch((err: unknown) => {
+          // Retry transport failures within each job's recovery window.
+          if (!(err instanceof TrueNasError) || err instanceof TrueNasConnectionError || err.errname === 'ETIMEDOUT') throw err;
+          return undefined;
+        });
         if (this.bootId && boot !== this.bootId) this.failJobs('TrueNAS restarted or its boot ID could not be verified');
-        this.bootId = boot;
+        if (boot) this.bootId = boot;
       }
       await this.send('core.subscribe', ['core.get_jobs']);
       for (const event of this.subscriptions.keys()) await this.send('core.subscribe', [event]);
@@ -572,7 +582,8 @@ export class TrueNasClient extends EventEmitter {
     const watch = this.jobWatches.get(job.id);
     const last = watch?.last;
     // Middleware can restart and reuse job numbers even without a full reboot.
-    const differentMethod = last?.method && job.method && last.method !== job.method;
+    const expectedMethod = watch?.expectedMethod ?? last?.method;
+    const differentMethod = expectedMethod && job.method && expectedMethod !== job.method;
     const differentStart = last?.time_started != null && job.time_started != null && JSON.stringify(last.time_started) !== JSON.stringify(job.time_started);
     if (differentMethod || differentStart) {
       this.failJob(job.id, 'TrueNAS reused this job number');
