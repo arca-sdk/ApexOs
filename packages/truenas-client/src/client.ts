@@ -85,6 +85,8 @@ export interface TrueNasClientOptions {
   callTimeoutMs?: number;
   /** Reconnect automatically after an established connection drops. */
   reconnect?: boolean;
+  /** Maximum outage while waiting for jobs. Does not limit a running job's duration. */
+  jobRecoveryTimeoutMs?: number;
   pingIntervalMs?: number;
   /**
    * Called before every connection attempt (including automatic reconnects) with the URL in use; the
@@ -114,7 +116,14 @@ interface PendingCall {
 
 interface JobWaiter {
   resolve: (job: Job) => void;
+  reject: (error: Error) => void;
   onProgress?: (job: Job) => void;
+}
+
+interface JobWatch {
+  waiters: JobWaiter[];
+  last?: Job;
+  recoveryTimer?: NodeJS.Timeout;
 }
 
 const FINAL_JOB_STATES: ReadonlySet<JobState> = new Set(['SUCCESS', 'FAILED', 'ABORTED']);
@@ -133,7 +142,8 @@ export class TrueNasClient extends EventEmitter {
   private nextId = 1;
   private pending = new Map<number, PendingCall>();
   private subscriptions = new Map<string, Set<(update: CollectionUpdate) => void>>();
-  private jobWaiters = new Map<number, JobWaiter[]>();
+  private jobWatches = new Map<number, JobWatch>();
+  private bootId?: string;
   private recentJobs = new Map<number, Job>();
   private pingTimer?: NodeJS.Timeout;
   private reconnectTimer?: NodeJS.Timeout;
@@ -172,6 +182,9 @@ export class TrueNasClient extends EventEmitter {
     const ws = this.ws;
     this.ws = undefined;
     this.ready = false;
+    this.rejectPending();
+    this.failJobs('The connection to TrueNAS was closed');
+    this.recentJobs.clear();
     if (ws && ws.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => {
         ws.once('close', () => resolve());
@@ -200,19 +213,48 @@ export class TrueNasClient extends EventEmitter {
   }
 
   async waitForJob(jobId: number, onProgress?: (job: Job) => void): Promise<Job> {
+    if (!this.ready) await this.connect();
     const known = this.recentJobs.get(jobId);
     if (known && FINAL_JOB_STATES.has(known.state)) return known;
 
-    const done = new Promise<Job>((resolve) => {
-      const waiters = this.jobWaiters.get(jobId) ?? [];
-      waiters.push({ resolve, onProgress });
-      this.jobWaiters.set(jobId, waiters);
+    return new Promise<Job>((resolve, reject) => {
+      const waiter = { resolve, reject, onProgress };
+      const existing = this.jobWatches.get(jobId);
+      if (existing) {
+        existing.waiters.push(waiter);
+        return;
+      }
+      const watch = { waiters: [waiter], last: known };
+      this.jobWatches.set(jobId, watch);
+      void this.refreshJob(jobId, watch);
     });
+  }
 
-    // The job may have finished before we started listening.
-    const [current] = await this.call<Job[]>('core.get_jobs', [[['id', '=', jobId]]]);
-    if (current) this.handleJob(current);
-    return done;
+  /** Subscribe first, then recover any completion we missed. Never restart the operation. */
+  private async refreshJob(id: number, watch: JobWatch): Promise<void> {
+    const ws = this.ws;
+    try {
+      const [job] = await this.send<Job[]>('core.get_jobs', [[['id', '=', id]]]);
+      if (this.ws !== ws || this.jobWatches.get(id) !== watch) return;
+      if (job) this.handleJob(job);
+      else this.failJob(id, 'TrueNAS no longer has this job');
+    } catch (err) {
+      // On disconnect the next connection repeats the query.
+      if (this.ws === ws && this.jobWatches.get(id) === watch) this.failJob(id, (err as Error).message);
+    }
+  }
+
+  private failJob(id: number, reason: string): void {
+    const watch = this.jobWatches.get(id);
+    if (!watch) return;
+    clearTimeout(watch.recoveryTimer);
+    this.jobWatches.delete(id);
+    const error = new TrueNasConnectionError(`${reason}. The outcome of job ${id} is unknown. Check TrueNAS before trying again.`);
+    for (const waiter of watch.waiters) waiter.reject(error);
+  }
+
+  private failJobs(reason: string): void {
+    for (const id of this.jobWatches.keys()) this.failJob(id, reason);
   }
 
   /**
@@ -393,6 +435,7 @@ export class TrueNasClient extends EventEmitter {
     if (this.options.resolveUrl) {
       this.apiUrl = await this.options.resolveUrl(this.apiUrl).catch(() => this.apiUrl);
     }
+    if (this.closedByUser) throw new TrueNasConnectionError('Connection closed');
     assertSecureTransport(this.apiUrl);
     const ws = new WebSocket(this.apiUrl, {
       rejectUnauthorized: this.options.rejectUnauthorized ?? false,
@@ -419,19 +462,26 @@ export class TrueNasClient extends EventEmitter {
 
     try {
       await this.authenticate();
+      if (this.options.reconnect !== false) {
+        const boot = await this.send<string>('system.boot_id').catch(() => undefined);
+        if (this.bootId && boot !== this.bootId) this.failJobs('TrueNAS restarted or its boot ID could not be verified');
+        this.bootId = boot;
+      }
       await this.send('core.subscribe', ['core.get_jobs']);
       for (const event of this.subscriptions.keys()) await this.send('core.subscribe', [event]);
     } catch (err) {
-      this.closedByUser = true;
       ws.close();
       throw err;
     }
 
     this.ready = true;
+    for (const [id, watch] of this.jobWatches) void this.refreshJob(id, watch);
     const pingInterval = this.options.pingIntervalMs ?? 30_000;
     if (pingInterval > 0) {
       this.pingTimer = setInterval(() => {
-        this.send('core.ping').catch(() => undefined);
+        this.send('core.ping').catch(() => {
+          if (this.ws === ws) ws.terminate();
+        });
       }, pingInterval);
       this.pingTimer.unref();
     }
@@ -507,8 +557,11 @@ export class TrueNasClient extends EventEmitter {
 
     if (msg.method === 'collection_update' && msg.params) {
       const update = msg.params as CollectionUpdate;
-      if (update.collection === 'core.get_jobs' && update.fields) {
-        this.handleJob({ id: update.id, ...(update.fields as object) } as Job);
+      if (update.collection === 'core.get_jobs') {
+        if (update.msg === 'removed') {
+          this.recentJobs.delete(Number(update.id));
+          this.failJob(Number(update.id), 'TrueNAS removed this job');
+        } else if (update.fields) this.handleJob({ id: update.id, ...(update.fields as object) } as Job);
       }
       this.emit('collection_update', update);
       for (const handler of this.subscriptions.get(update.collection) ?? []) handler(update);
@@ -516,7 +569,16 @@ export class TrueNasClient extends EventEmitter {
   }
 
   private handleJob(job: Job): void {
-    const merged = { ...this.recentJobs.get(job.id), ...job } as Job;
+    const watch = this.jobWatches.get(job.id);
+    const last = watch?.last;
+    // Middleware can restart and reuse job numbers even without a full reboot.
+    const differentMethod = last?.method && job.method && last.method !== job.method;
+    const differentStart = last?.time_started != null && job.time_started != null && JSON.stringify(last.time_started) !== JSON.stringify(job.time_started);
+    if (differentMethod || differentStart) {
+      this.failJob(job.id, 'TrueNAS reused this job number');
+      return;
+    }
+    const merged = { ...last, ...this.recentJobs.get(job.id), ...job } as Job;
     this.recentJobs.set(job.id, merged);
     if (this.recentJobs.size > RECENT_JOB_LIMIT) {
       const oldest = this.recentJobs.keys().next().value;
@@ -524,13 +586,23 @@ export class TrueNasClient extends EventEmitter {
     }
     this.emit('job', merged);
 
-    const waiters = this.jobWaiters.get(job.id);
-    if (!waiters) return;
+    if (!watch) return;
+    clearTimeout(watch.recoveryTimer);
+    watch.recoveryTimer = undefined;
+    watch.last = merged;
     if (FINAL_JOB_STATES.has(merged.state)) {
-      this.jobWaiters.delete(job.id);
-      for (const w of waiters) w.resolve(merged);
+      this.jobWatches.delete(job.id);
+      for (const w of watch.waiters) w.resolve(merged);
     } else {
-      for (const w of waiters) w.onProgress?.(merged);
+      for (const w of watch.waiters) w.onProgress?.(merged);
+    }
+  }
+
+  private rejectPending(): void {
+    for (const [id, call] of this.pending) {
+      clearTimeout(call.timer);
+      call.reject(new TrueNasConnectionError(`Connection to TrueNAS closed during ${call.method}`));
+      this.pending.delete(id);
     }
   }
 
@@ -540,16 +612,23 @@ export class TrueNasClient extends EventEmitter {
     this.ready = false;
     this.ws = undefined;
     clearInterval(this.pingTimer);
-    for (const [id, call] of this.pending) {
-      clearTimeout(call.timer);
-      call.reject(new TrueNasConnectionError(`Connection to TrueNAS closed during ${call.method}`));
-      this.pending.delete(id);
+    this.rejectPending();
+    this.recentJobs.clear();
+    if (this.closedByUser || this.options.reconnect === false) {
+      this.failJobs('The connection to TrueNAS was lost');
+    } else {
+      for (const [id, watch] of this.jobWatches) {
+        watch.recoveryTimer ??= setTimeout(() => this.failJob(id, 'Could not reconnect to TrueNAS in time'), this.options.jobRecoveryTimeoutMs ?? 120_000);
+        watch.recoveryTimer.unref();
+      }
     }
     if (wasReady) this.emit('disconnected');
     if (!this.closedByUser && wasReady && this.options.reconnect !== false) this.scheduleReconnect(1_000);
   }
 
   private scheduleReconnect(delayMs: number): void {
+    if (this.closedByUser) return;
+    clearTimeout(this.reconnectTimer);
     this.emit('reconnecting', delayMs);
     this.reconnectTimer = setTimeout(() => {
       this.connect().catch(() => this.scheduleReconnect(Math.min(delayMs * 2, 30_000)));

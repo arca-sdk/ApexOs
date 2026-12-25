@@ -23,7 +23,9 @@
   `auth.login_ex` (`PASSWORD_PLAIN`), creates its own API key with `api_key.create`, and stores only the
   key (in `APEXOS_DATA_DIR/state.json`, mode 0600).
 - **Jobs.** Long middleware calls return a job id; the client follows `core.get_jobs` events and
-  reports progress, guarding against jobs that finish before the waiter is registered.
+  reports progress. After reconnecting it subscribes again and checks each outstanding job by ID.
+  A changed boot ID, a missing or replaced job, or two minutes without recovering the connection ends
+  the task with an unknown outcome. ApexOs never resubmits the operation automatically.
 - **Events.** ApexOs subscribes to pool, dataset, share, user, app, alert, scrub-progress and realtime
   reporting events and turns them into coarse UI topics (`storage`, `folders`, `apps`, …) and metric samples.
 - **Drift tolerance.** TrueNAS stays the source of truth. Pools, shares, users and apps created in the
