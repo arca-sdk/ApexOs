@@ -50,6 +50,8 @@ export interface Task {
   steps: TaskStep[];
   startedAt: string;
   finishedAt?: string;
+  /** One-time token issued only once the change is ready for the user to confirm. */
+  confirmation?: { token: string; expiresAt: number };
   ref?: string;
 }
 
@@ -441,6 +443,7 @@ export interface FolderRequest {
 }
 
 /** POST /api/folders  FolderRequest → TaskStarted */
+// In folder routes :name is the URL-encoded dataset (pool%2FName). A legacy bare name must be unambiguous.
 /** PUT /api/folders/:name  Omit<FolderRequest, 'name' | 'pool'> → TaskStarted */
 /** DELETE /api/folders/:name  { confirmName } → TaskStarted */
 
@@ -952,7 +955,7 @@ export interface NetworkSettings extends NetworkInfo {
   pendingChanges: boolean;
   /** Seconds until TrueNAS undoes applied-but-unconfirmed changes; null when nothing is waiting. */
   rollbackSecondsLeft: number | null;
-  /** How long ApexOs gives itself to confirm a change before TrueNAS undoes it. */
+  /** Time allowed for the user to confirm the change from the browser. */
   checkinTimeoutSeconds: number;
 }
 
@@ -991,6 +994,7 @@ export interface VlanCreateRequest {
 }
 
 /** DELETE /api/system/network/vlans/:name → TaskStarted */
+/** POST /api/system/network/confirm  { taskId, token } → { ok } (from the running task’s confirmation) */
 /** POST /api/system/network/discard → { ok } (drops staged changes that were never applied) */
 
 /** Step a network task adds when it had to put the previous settings back (the task then fails). */

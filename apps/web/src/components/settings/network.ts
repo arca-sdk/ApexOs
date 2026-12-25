@@ -52,7 +52,7 @@ export function browserUses(i: NetworkInterfaceSettings): boolean {
 
 /** Where to open ApexOs once the port has a new address (when this browser used the old one). */
 export function newApexOsUrl(i: NetworkInterfaceSettings, newAddress: string | null): string | null {
-  if (!newAddress || !browserUses(i)) return null;
+  if (!newAddress || newAddress === window.location.hostname || !browserUses(i)) return null;
   const { protocol, port } = window.location;
   return `${protocol}//${newAddress}${port ? `:${port}` : ''}/settings?section=network`;
 }

@@ -224,21 +224,20 @@ const dnsError = (idx: number) => fields.value[`nameservers.${idx}`];
           <span>Also take the router and DNS servers from DHCP (they are set by hand now)</span>
         </label>
 
-        <div v-if="i.usedByApexOs" class="callout warn stack" style="--gap: 8px">
-          <strong class="row" style="--gap: 8px"><TriangleAlert :size="16" /> ApexOs talks to TrueNAS through {{ i.name }}</strong>
+        <div class="callout warn stack" style="--gap: 8px">
+          <strong v-if="i.usedByApexOs" class="row" style="--gap: 8px"><TriangleAlert :size="16" /> ApexOs talks to TrueNAS through {{ i.name }}</strong>
           <span class="small">
-            While TrueNAS tries the new settings, the connection drops for a moment. If ApexOs can’t reach the server afterwards, TrueNAS goes
-            back to the current settings by itself after {{ s.checkinTimeoutSeconds }} seconds.
+            After applying the change, choose Keep settings within {{ s.checkinTimeoutSeconds }} seconds or TrueNAS will undo it.
           </span>
           <span v-if="mode === 'dhcp' && i.mode !== 'dhcp'" class="small">
             With automatic addressing your router picks the address. ApexOs can only follow if the router hands out the same address or the
             server can be found by its name; otherwise the change is undone.
           </span>
           <span v-if="browserHere" class="small">
-            You’re also using ApexOs through this address, so ApexOs probably runs on this server. Its address changes too: afterwards, open
-            ApexOs at the new address<template v-if="newUrl"> ({{ newUrl.replace(/\/settings.*$/, '') }})</template>.
+            If the address changes, sign in again and confirm in Settings → Network
+            <template v-if="newUrl"> at <a :href="newUrl" target="_blank" rel="noopener">{{ newUrl.replace(/\/settings.*$/, '') }}</a></template>.
           </span>
-          <label class="row consent" style="--gap: 10px">
+          <label v-if="i.usedByApexOs" class="row consent" style="--gap: 10px">
             <input v-model="ack" type="checkbox" :aria-invalid="!!err('ack')" />
             <span>I understand the connection may drop for a moment.</span>
           </label>

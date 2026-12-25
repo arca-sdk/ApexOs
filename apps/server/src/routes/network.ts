@@ -48,6 +48,12 @@ const nameParam = z.object({ name: z.string().min(1).max(32) });
 export async function networkRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   app.get('/api/system/network', async () => getNetworkSettings(ctx));
 
+  app.post('/api/system/network/confirm', async (req) => {
+    const { taskId, token } = z.object({ taskId: z.string().uuid(), token: z.string().uuid() }).parse(req.body);
+    ctx.tasks.confirm(taskId, token);
+    return { ok: true };
+  });
+
   app.put('/api/system/network/interfaces/:name', async (req) => {
     const { name } = nameParam.parse(req.params);
     return { task: await startInterfaceChange(ctx, name, interfaceBody.parse(req.body)) };

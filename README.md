@@ -30,7 +30,7 @@ ApexOs is not affiliated with, endorsed by, or connected to Eshtek, Inc. (HexOS)
 | **Locations** | Named places for app data (*Apps (fast storage)*, *Media*, *Movies*, *Photos*, *Downloads*…), created on first use on the best pool. *Move* takes a location's folder, with its files, to another pool while apps use it: it is copied while everything runs, the apps stop briefly for the last changes, then the share, the other locations inside it and every app's folder settings follow the new place; the old copy is kept, hidden, for a week. |
 | **Dashboard** | System, memory, network and per-app live metrics, storage rings, app cards, update banner. |
 | **Notifications & activity** | TrueNAS alerts with plain-language titles (dismissals sync back), ApexOs task results, running tasks with step-by-step progress. |
-| **Network** | Per-port DHCP or static address, gateway, DNS servers and VLANs. Changes are applied with TrueNAS's automatic rollback: if ApexOs can't reach the server afterwards, the previous settings come back by themselves. |
+| **Network** | Per-port DHCP or static address, gateway, DNS servers and VLANs. Choose **Keep settings** in Settings → Network after testing a change. If the address changes, sign in at the new address to confirm. TrueNAS rolls back unconfirmed port and VLAN changes. ApexOs restores standalone DNS and gateway changes if it can still reach TrueNAS. |
 | **Settings** | Server name, account password, time zone, locations, TrueNAS updates, restart/shut down, temperature unit, and *Start over*: erase every pool, app, share user and backup and run setup again (needs the server's name, your password and, with two-factor sign-in, a code; your account and the TrueNAS connection stay). |
 | **Sign-in security** | Optional two-factor sign-in (authenticator app codes, 10 single-use recovery codes), failed-attempt limiting with backoff, *Sign out everywhere*. See [Two-factor sign-in](#two-factor-sign-in). |
 | **Remote access** | Reach the server from anywhere through accounts you own: Tailscale (recommended, includes file shares) or Cloudflare Tunnel (web page only), installed as TrueNAS apps; guidance for your own VPN or reverse proxy; a security checklist. No ApexOs cloud or relay. See [Remote access](#remote-access). |
@@ -88,7 +88,7 @@ anywhere else.
 | `APEXOS_SECURE_COOKIES` | off | Always mark the session cookie `Secure`. Set it when ApexOs is reached over HTTPS (it is also set automatically for requests that arrive over HTTPS). With it on, browsers only keep the cookie on HTTPS addresses, so plain `http://` sign-in on the LAN stops working. |
 | `APEXOS_DEMO`, `APEXOS_DEMO_SCENARIO` | off, `fresh` | Demo mode with the simulated TrueNAS |
 | `APEXOS_DRIVE_CHECK_INTERVAL_MS` | `600000` (10 min) | How often drive error counters are checked (pool changes also trigger a check) |
-| `APEXOS_NETWORK_CHECKIN_TIMEOUT` | `60` | Seconds TrueNAS waits for ApexOs to confirm a network change before undoing it |
+| `APEXOS_NETWORK_CHECKIN_TIMEOUT` | `60` | Seconds to confirm a network change in the browser |
 | `APEXOS_UPLOAD_MAX_BYTES` | 32 GiB | Largest file the file browser accepts in one upload |
 | `APEXOS_LOG_LEVEL` | `warn` | Server log level (`info` adds one line per request, `debug` more) |
 | `APEXOS_DEMO_PEER`, `APEXOS_DEMO_PEER_PORT` | off, `APEXOS_PORT + 1` | Demo mode: a second simulated TrueNAS to use as a backup destination |

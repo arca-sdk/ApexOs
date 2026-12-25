@@ -26,6 +26,11 @@
   reports progress. After reconnecting it subscribes again and checks each outstanding job by ID.
   A changed boot ID, a missing or replaced job, or two minutes without recovering the connection ends
   the task with an unknown outcome. ApexOs never resubmits the operation automatically.
+- **Network changes.** After applying a change, ApexOs sends a one-time confirmation token with the
+  running task. An authenticated browser must submit it before the deadline. Only then does ApexOs
+  call `interface.checkin`. TrueNAS rolls back unconfirmed interface changes even if ApexOs exits.
+  Standalone DNS and gateway settings have no TrueNAS rollback timer. Restoring them requires ApexOs
+  to stay running and connected to TrueNAS.
 - **Events.** ApexOs subscribes to pool, dataset, share, user, app, alert, scrub-progress and realtime
   reporting events and turns them into coarse UI topics (`storage`, `folders`, `apps`, …) and metric samples.
 - **Drift tolerance.** TrueNAS stays the source of truth. Pools, shares, users and apps created in the

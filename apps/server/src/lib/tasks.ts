@@ -22,11 +22,14 @@ export interface Task {
   steps: TaskStep[];
   startedAt: string;
   finishedAt?: string;
+  /** One-time token issued only once the change is ready for the user to confirm. */
+  confirmation?: { token: string; expiresAt: number };
   /** Optional reference to the thing the task acts on (app id, folder name, ...). */
   ref?: string;
 }
 
 export interface TaskContext {
+  requestConfirmation(expiresAt: number): Promise<boolean>;
   /** Report overall progress (0-100) and an optional status line. */
   progress(percent: number, message?: string): void;
   /** Run a named step; steps are shown to the user as a checklist. */
@@ -44,6 +47,16 @@ export class TaskManager extends EventEmitter {
   private tasks = new Map<string, Task>();
   /** Ids of running `exclusive` tasks. */
   private exclusive = new Set<string>();
+  private confirmations = new Map<string, () => void>();
+
+  confirm(id: string, token: string): void {
+    const pending = this.tasks.get(id)?.confirmation;
+    const accept = this.confirmations.get(id);
+    if (!pending || pending.token !== token || pending.expiresAt <= Date.now() || !accept) {
+      throw new UserError('This change is no longer waiting for confirmation.', 409, 'NOT_WAITING');
+    }
+    accept();
+  }
 
   list(): Task[] {
     return [...this.tasks.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -99,6 +112,20 @@ export class TaskManager extends EventEmitter {
     };
 
     const ctx: TaskContext = {
+      requestConfirmation: (expiresAt) => new Promise<boolean>((resolve) => {
+        if (expiresAt <= Date.now()) return resolve(false);
+        const finish = (accepted: boolean) => {
+          clearTimeout(timer);
+          this.confirmations.delete(task.id);
+          delete task.confirmation;
+          this.emitTask(task);
+          resolve(accepted);
+        };
+        const timer = setTimeout(() => finish(false), Math.max(0, expiresAt - Date.now()));
+        this.confirmations.set(task.id, () => finish(true));
+        task.confirmation = { token: randomUUID(), expiresAt };
+        this.emitTask(task);
+      }),
       progress: (percent, message) => {
         task.progress = clamp(percent);
         if (message !== undefined) task.message = message;

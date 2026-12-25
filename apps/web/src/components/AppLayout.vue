@@ -21,6 +21,8 @@ const nav = [
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
+// A user who just signed in at the new IP may have landed on the dashboard.
+const pendingNetworkChange = computed(() => Object.values(live.tasks).some((t) => t.type === 'network' && t.confirmation));
 const connectionLabel = computed(() => (live.connected ? 'Connected' : 'Reconnecting…'));
 
 async function logout() {
@@ -59,6 +61,9 @@ async function logout() {
       </div>
     </aside>
     <main class="content">
+      <p v-if="pendingNetworkChange && !($route.name === 'settings' && $route.query.section === 'network')" class="callout warn" role="status">
+        Your network change is temporary. <RouterLink to="/settings?section=network">Review and confirm it</RouterLink> before it expires.
+      </p>
       <slot />
     </main>
     <TaskTray />
