@@ -39,14 +39,18 @@ function credentials(app: string, password: unknown, secret: unknown): Pick<AppD
   return usable(secret) ? { password, secretKey: secret } : null;
 }
 
-async function remember(ctx: AppContext, dataset: string, db: AppDatabase): Promise<void> {
-  await ctx.store.update((s) => {
-    (s.appDatabases ??= {})[dataset] = db;
-  });
+async function markDatabase(ctx: AppContext, dataset: string, db: AppDatabase): Promise<void> {
   await ctx.truenas.client().call('pool.dataset.update', [dataset, { user_properties_update: [{ key: DATABASE_ID, value: db.id }] }]);
 }
 
-/** Save before app.create, which may initialize Postgres even when the rest of the install fails. */
+async function remember(ctx: AppContext, dataset: string, db: AppDatabase): Promise<void> {
+  await markDatabase(ctx, dataset, db);
+  await ctx.store.update((s) => {
+    (s.appDatabases ??= {})[dataset] = db;
+  });
+}
+
+/** Save new keys before app.create can initialize Postgres. Only save recovery answers after a successful install. */
 export async function prepareDatabase(
   ctx: AppContext,
   app: string,
@@ -54,10 +58,11 @@ export async function prepareDatabase(
   existing: TnDataset | null,
   values: Record<string, unknown>,
   answers: Record<string, unknown>,
-): Promise<void> {
+): Promise<{ dataset: string; db: AppDatabase } | undefined> {
   const config = values[section(app)] as Record<string, unknown> | undefined;
   if (!config || typeof config.db_password !== 'string') throw new UserError('The install script has no database password setting.', 400, 'SCRIPT_ERROR');
-  let db = existing && savedDatabase(ctx, app, existing);
+  const saved = existing && savedDatabase(ctx, app, existing);
+  let db = saved;
   if (!db) {
     const keys = existing
       ? credentials(app, answers.existing_db_password, answers.existing_secret_key)
@@ -67,10 +72,12 @@ export async function prepareDatabase(
       throw new UserError('The existing database needs its original credentials. Reopen the catalog entry and enter them to reinstall.', 409, 'DATABASE_CREDENTIALS');
     }
     db = { id: randomUUID(), app, ...keys };
-    await remember(ctx, dataset, db);
+    if (existing) await markDatabase(ctx, dataset, db);
+    else await remember(ctx, dataset, db);
   }
   config.db_password = db.password;
   if (db.secretKey) config.secret_key = db.secretKey;
+  if (existing && !saved) return { dataset, db };
 }
 
 /** Capture credentials for installations made before ApexOs tracked them, before app.delete loses the config. */

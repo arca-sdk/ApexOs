@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { AppsResponse, CatalogAppDetail, CatalogResponse, FoldersResponse, PoolPlan, SetupInfo, SetupReview, ShareUser, StorageOverview, Task } from '@apexos/api-types';
 import { startMockTrueNas, type MockTrueNas } from '@apexos/mock-truenas';
@@ -281,6 +281,14 @@ describe('ApexOs against a fresh simulated TrueNAS', () => {
     expect(detail.questions[0]?.default).toBeUndefined();
     await expect(install({ db_password: 'newlyGenerated' })).rejects.toThrow(/original credentials/);
     expect(mock.state.apps.some((a) => a.name === 'immich')).toBe(false);
+    const create = vi.spyOn(client, 'job').mockRejectedValueOnce(new Error('Database login failed'));
+    try {
+      await expect(install({ existing_db_password: 'typo' })).rejects.toThrow(/Database login failed/);
+      expect(create.mock.calls[0]?.[0]).toBe('app.create');
+    } finally {
+      create.mockRestore();
+    }
+    expect((await ok<CatalogAppDetail>('GET', '/api/apps/catalog/immich')).questions).toEqual(detail.questions);
     await install({ existing_db_password: 'recoveredPassword' });
     expect(await client.call('app.config', ['immich'])).toMatchObject({ immich: { db_password: 'recoveredPassword' } });
     await finished(await ok<{ task: Task }>('DELETE', '/api/apps/immich', { removeData: true }));

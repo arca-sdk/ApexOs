@@ -15,7 +15,7 @@ import { UserError } from '../lib/errors.ts';
 import { SharedCall } from '../lib/shared-call.ts';
 import { expandString, expandValue, parseSpec, presentQuestions, resolveAnswers, ScriptError, type InstallScript, type MacroContext } from '../lib/install-script.ts';
 import { errorMessage, type TaskContext } from '../lib/tasks.ts';
-import { forgetDatabases, type InstalledAppRecord } from '../lib/store.ts';
+import { forgetDatabases, type AppDatabase, type InstalledAppRecord } from '../lib/store.ts';
 import type { TnApp, TnCatalogApp, TnDataset, TnDockerConfig, TnDockerStatus, TnGpuChoice, TnGpuValues, TnSystemInfo } from '../truenas/types.ts';
 import { databaseQuestions, prepareDatabase, retainDatabase } from './app-databases.ts';
 import { assertAppsNotMoving } from './apps-pool.ts';
@@ -235,6 +235,7 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
   };
 
   let values: Record<string, unknown> = {};
+  let recovered: { dataset: string; db: AppDatabase } | undefined;
   if (script) {
     const answers = await task.step('Checking requirements', async () => {
       const check = await checkRequirements(ctx, script);
@@ -267,7 +268,7 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
         if (!existing) {
           await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS', create_ancestors: true }]);
         }
-        if (dir.snapshot?.id === 'postgres') await prepareDatabase(ctx, app.name, dataset, existing, values, req.answers ?? {});
+        if (dir.snapshot?.id === 'postgres') recovered = await prepareDatabase(ctx, app.name, dataset, existing, values, req.answers ?? {});
         const owner = dir.owner;
         if (owner && owner.user !== 'apps') {
           await client.job('filesystem.chown', [{ path, user: owner.user, group: owner.group ?? owner.user, options: { recursive: false } }]);
@@ -287,6 +288,7 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
   await createCatalogApp(ctx, task, 'Installing the app', { name, catalogApp: app.name, train: app.train, values });
   await ctx.store.update((s) => {
     s.apps[name] = record;
+    if (recovered) (s.appDatabases ??= {})[recovered.dataset] = recovered.db;
   });
   ctx.bus.changed('locations');
   if (gpus) await finishGpuSettings(ctx, task, name, app.name, gpus);

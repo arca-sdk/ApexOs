@@ -103,5 +103,6 @@ private server state before starting the app. Only a random identifier goes in t
 `apexos:database-id`. The app, dataset path and identifier must match before ApexOs reuses credentials.
 
 Uninstalling with the data kept also captures these settings from older installations before removing
-the app. When ApexOs has no matching record, the installer asks for the original values. Deleting the
+the app. When ApexOs has no matching record, the installer asks for the original values and saves
+them only after the install succeeds, so you can correct a typo on retry. Deleting the
 app’s data removes the associated credentials. Nothing in the catalog response contains the saved values.
