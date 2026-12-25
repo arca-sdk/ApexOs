@@ -1,6 +1,7 @@
 import type { Folder, FolderRequest, FolderUse, FolderUserAccess, FoldersResponse } from '@apexos/api-types';
 import type { TrueNasClient } from '@apexos/truenas-client';
 import type { AppContext } from '../app.ts';
+import { forgetDatabases } from '../lib/store.ts';
 import { UserError } from '../lib/errors.ts';
 import { foldernameFormat } from '../lib/validators.ts';
 import { GiB, propNumber, userProp } from '../truenas/helpers.ts';
@@ -384,5 +385,6 @@ export async function deleteFolder(ctx: AppContext, name: string, confirmName: s
   const shares = await client.call<TnSmbShare[]>('sharing.smb.query', [[['path', '=', folder.path]]]);
   for (const s of shares) await client.call('sharing.smb.delete', [s.id]);
   await client.call('pool.dataset.delete', [folder.dataset, { recursive: true, force: true }]);
+  await ctx.store.update((s) => forgetDatabases(s, folder.dataset));
   ctx.bus.changed('folders');
 }

@@ -185,6 +185,20 @@ export interface BackupsState {
   cleanups: PendingCleanupRecord[];
 }
 
+export interface AppDatabase {
+  id: string;
+  app: string;
+  password: string;
+  secretKey?: string;
+}
+
+/** Called after deleting the actual datasets, including through folder or pool deletion. */
+export function forgetDatabases(state: ApexOsState, root: string): void {
+  for (const dataset of Object.keys(state.appDatabases ?? {})) {
+    if (dataset === root || dataset.startsWith(`${root}/`)) delete state.appDatabases![dataset];
+  }
+}
+
 export interface ApexOsState {
   version: 1;
   /** Secret used to sign session cookies. */
@@ -205,6 +219,8 @@ export interface ApexOsState {
   /** ZFS pool name → display name chosen by the user. */
   poolNames: Record<string, string>;
   apps: Record<string, InstalledAppRecord>;
+  /** Private, keyed by Postgres dataset, retained with app data across uninstalls. */
+  appDatabases?: Record<string, AppDatabase>;
   notices: ApexOsNotice[];
   driveHealth: DriveHealthStore;
   security: SecurityState;

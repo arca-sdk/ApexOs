@@ -707,6 +707,7 @@ export function freshState(opts: SeedOptions): MockState {
     { id: 4, gid: 546, name: 'builtin_guests', builtin: true, immutable: true, smb: true, sudo_commands: [], sudo_commands_nopasswd: [], roles: [] },
     { id: 5, gid: 568, name: 'apps', builtin: true, immutable: true, smb: false, sudo_commands: [], sudo_commands_nopasswd: [], roles: [] },
     { id: 6, gid: 65534, name: 'nogroup', builtin: true, immutable: true, smb: false, sudo_commands: [], sudo_commands_nopasswd: [], roles: [] },
+    { id: 8, gid: 33, name: 'www-data', builtin: true, immutable: true, smb: false, sudo_commands: [], sudo_commands_nopasswd: [], roles: [] },
     { id: 7, gid: 950, name: opts.adminUsername, builtin: false, immutable: false, smb: false, sudo_commands: [], sudo_commands_nopasswd: [], roles: [] },
   ];
   const baseUser = {
@@ -766,6 +767,20 @@ export function freshState(opts: SeedOptions): MockState {
     },
     {
       ...baseUser,
+      id: 5,
+      uid: 33,
+      username: 'www-data',
+      full_name: 'www-data',
+      home: '/var/www',
+      shell: '/usr/sbin/nologin',
+      builtin: true,
+      immutable: true,
+      password_disabled: true,
+      group: 8,
+      password: null,
+    },
+    {
+      ...baseUser,
       id: 4,
       uid: 950,
       username: opts.adminUsername,
@@ -788,7 +803,7 @@ export function freshState(opts: SeedOptions): MockState {
     version: STATE_VERSION,
     scenario: 'fresh',
     txg: 4096,
-    nextIds: { pool: 1, user: 5, group: 8, share: 1, apiKey: 2, scrubTask: 1, disk: 0, keychain: 1, snapshotTask: 1, replication: 1 },
+    nextIds: { pool: 1, user: 6, group: 9, share: 1, apiKey: 2, scrubTask: 1, disk: 0, keychain: 1, snapshotTask: 1, replication: 1 },
     system: {
       version: '25.10.7',
       buildtime: Date.UTC(2026, 8, 24, 18, 12, 0),

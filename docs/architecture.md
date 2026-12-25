@@ -129,8 +129,8 @@ files the owner of their directory. Downloads are always sent as attachments.
   as TrueNAS apps with the user's own credentials, which go into the app configuration only (deleted with
   the app). TrueNAS hides the `tailscale0` interface from `interface.query`, so the tailnet address is
   learned from requests that arrive from 100.64.0.0/10.
-- `state.json` (0600, directory 0700) holds the TrueNAS API key, the session secret and the TOTP secret;
-  it must stay private.
+- `state.json` (0600, directory 0700) holds the TrueNAS API key, session and TOTP secrets and the
+  credentials for retained app databases. Keep it private. See [install scripts](install-scripts.md).
 - The filesystem ACL is deliberately broad (the share ACL is the gate). Local shell users on the NAS
   could therefore read folder contents; ApexOs creates share users without a shell.
 - Serve ApexOs over HTTPS if it is reachable from outside your LAN other than through Tailscale.

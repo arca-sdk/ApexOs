@@ -164,6 +164,7 @@ export async function startReset(ctx: AppContext, confirm: string): Promise<Task
         s.preferences = { locations: {} };
         s.poolNames = Object.fromEntries(Object.entries(s.poolNames).filter(([pool]) => kept(pool)));
         s.apps = {};
+        if (s.appDatabases) s.appDatabases = Object.fromEntries(Object.entries(s.appDatabases).filter(([dataset]) => kept(dataset)));
         s.notices = [];
         s.remoteAccess = { tailscale: null, cloudflare: null };
         s.encryption = keepEncryption(s.encryption, kept);

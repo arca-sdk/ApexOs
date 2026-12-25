@@ -146,7 +146,9 @@ runs no cloud service or relay, and none of your traffic passes through the Apex
 ## Security notes
 
 - `APEXOS_DATA_DIR/state.json` (mode 0600, in a 0700 directory) holds the TrueNAS API key, the session
-  signing secret and the two-factor secret. Keep it private and out of backups others can read. Recovery
+  signing secret, the two-factor secret and credentials for curated apps’ databases, including the
+  Paperless secret key. Keeping app data on uninstall also keeps those credentials for reinstallation.
+  Keep this file private and out of backups others can read. Recovery
   codes and the password are stored only as scrypt hashes.
 - Sessions are HMAC-signed cookies (`HttpOnly`, `SameSite=Strict`, 7 days) carrying a session generation;
   bumping the generation (Sign out everywhere, password change, enabling 2FA) voids older cookies.
