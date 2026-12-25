@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { AppsResponse, CatalogAppDetail, CatalogResponse, FoldersResponse, PoolPlan, SetupInfo, SetupReview, ShareUser, StorageOverview, Task } from '@apexos/api-types';
 import { startMockTrueNas, type MockTrueNas } from '@apexos/mock-truenas';
@@ -177,6 +177,26 @@ describe('ApexOs against a fresh simulated TrueNAS', () => {
     expect(again.username).toBe('carol');
   });
 
+  it('pins folder edits and deletion to the selected dataset when two pools have the same folder', async () => {
+    const client = ctx.truenas.client();
+    for (const name of ['HDDs/Trips', 'NVMEs/Trips']) {
+      await client.call('pool.dataset.create', [{ name, type: 'FILESYSTEM', share_type: 'SMB' }]);
+    }
+    const second = '/api/folders/NVMEs%2FTrips';
+    const edit = { access: 'private', users: [], quotaBytes: 2 ** 30, timeMachine: false };
+    const confirm = { confirmName: 'Trips' };
+    for (const [method, payload] of [['GET', undefined], ['PUT', edit], ['DELETE', confirm]] as const) {
+      expect(await call(method, '/api/folders/trips', payload)).toMatchObject({ status: 409, body: { error: { code: 'AMBIGUOUS_FOLDER' } } });
+    }
+    expect((await call('GET', '/api/folders/nvmes%2FTrips')).status).toBe(404);
+    await finished(await ok<{ task: Task }>('PUT', second, edit));
+    expect(await ok('GET', second)).toMatchObject({ dataset: 'NVMEs/Trips', shared: true, quotaBytes: 2 ** 30 });
+    expect(await ok('GET', '/api/folders/HDDs%2FTrips')).toMatchObject({ dataset: 'HDDs/Trips', shared: false, quotaBytes: null });
+    await finished(await ok<{ task: Task }>('DELETE', second, confirm));
+    expect((await call('DELETE', second, confirm)).status).toBe(404);
+    expect(await ok('GET', '/api/folders/trips')).toMatchObject({ dataset: 'HDDs/Trips' });
+  });
+
   it('rejects invalid folders', async () => {
     const res = await call<{ error: { fields?: Record<string, string> } }>('POST', '/api/folders', {
       name: 'bad/name',
@@ -214,6 +234,66 @@ describe('ApexOs against a fresh simulated TrueNAS', () => {
 
     await finished(await ok<{ task: Task }>('DELETE', `/api/apps/${jellyfin.name}`, { removeData: true }));
     expect((await ok<AppsResponse>('GET', '/api/apps')).apps.find((a) => a.name === jellyfin.name)).toBeUndefined();
+  });
+
+  it.each(['immich', 'nextcloud', 'paperless-ngx', 'vaultwarden'])('reuses only the retained database credentials for %s', async (name) => {
+    const train = ctx.scripts.get(name)!.train!;
+    const install = (answers = {}) => ok<{ task: Task }>('POST', '/api/apps/install', { catalogApp: name, train, answers }).then(finished);
+    const uninstall = (removeData = false) => ok<{ task: Task }>('DELETE', `/api/apps/${name}`, { removeData }).then(finished);
+    const config = async () => {
+      const values = await ctx.truenas.client().call<Record<string, Record<string, string>>>('app.config', [name]);
+      return values[name === 'paperless-ngx' ? 'paperless' : name]!;
+    };
+    await install();
+    const before = await config();
+    expect(before.db_password).toBeTruthy();
+    const dataset = ctx.store.get().apps[name]!.directories.find((d) => d.snapshotId === 'postgres')!.dataset;
+    if (name === 'immich') {
+      // An app installed by an older version has no saved credentials yet.
+      await ctx.store.update((s) => { delete s.appDatabases; });
+    }
+    await uninstall();
+    await ctx.store.load();
+    const catalog = await ok<CatalogAppDetail>('GET', `/api/apps/catalog/${name}?train=${train}`);
+    expect(JSON.stringify(catalog)).not.toContain(before.db_password);
+    expect(catalog.questions.map((q) => q.key)).not.toContain('db_password');
+    await install({ db_password: 'new-random-default' });
+    const after = await config();
+    expect(after.db_password).toBe(before.db_password);
+    if (name === 'paperless-ngx') expect(after.secret_key).toBe(before.secret_key);
+    await uninstall(true);
+    expect(ctx.store.get().appDatabases?.[dataset]).toBeUndefined();
+    await install();
+    expect((await config()).db_password).not.toBe(before.db_password);
+    await uninstall(true);
+  });
+
+  it('asks for original credentials when the database at a known path was replaced', async () => {
+    const client = ctx.truenas.client();
+    const install = (answers = {}) => ok<{ task: Task }>('POST', '/api/apps/install', { catalogApp: 'immich', train: 'community', answers }).then(finished);
+    // Invalid preparation must not leave an untagged dataset that asks for a recovery password.
+    await expect(install({ db_password: '****' })).rejects.toThrow(/valid database password/);
+    await install({ db_password: 'originalPassword' });
+    const dataset = ctx.store.get().apps.immich!.directories.find((d) => d.snapshotId === 'postgres')!.dataset;
+    await finished(await ok<{ task: Task }>('DELETE', '/api/apps/immich', {}));
+    await client.call('pool.dataset.delete', [dataset, { recursive: true }]);
+    await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS' }]);
+    const detail = await ok<CatalogAppDetail>('GET', '/api/apps/catalog/immich');
+    expect(detail.questions).toMatchObject([{ key: 'existing_db_password', type: 'password', required: true }]);
+    expect(detail.questions[0]?.default).toBeUndefined();
+    await expect(install({ db_password: 'newlyGenerated' })).rejects.toThrow(/original credentials/);
+    expect(mock.state.apps.some((a) => a.name === 'immich')).toBe(false);
+    const create = vi.spyOn(client, 'job').mockRejectedValueOnce(new Error('Database login failed'));
+    try {
+      await expect(install({ existing_db_password: 'typo' })).rejects.toThrow(/Database login failed/);
+      expect(create.mock.calls[0]?.[0]).toBe('app.create');
+    } finally {
+      create.mockRestore();
+    }
+    expect((await ok<CatalogAppDetail>('GET', '/api/apps/catalog/immich')).questions).toEqual(detail.questions);
+    await install({ existing_db_password: 'recoveredPassword' });
+    expect(await client.call('app.config', ['immich'])).toMatchObject({ immich: { db_password: 'recoveredPassword' } });
+    await finished(await ok<{ task: Task }>('DELETE', '/api/apps/immich', { removeData: true }));
   });
 
   it('installs a non-curated catalog app with TrueNAS defaults', async () => {

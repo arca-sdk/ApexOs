@@ -640,9 +640,22 @@ export async function startConversion(ctx: AppContext, name: string, req: StartC
   return launchConversion(ctx, folder.dataset, req.mode === 'passphrase' ? req.passphrase : undefined);
 }
 
+async function conversionFor(ctx: AppContext, ref: string): Promise<ConversionRecord | undefined> {
+  // During a swap the original dataset can temporarily be absent.
+  if (ref.includes('/')) return stored(ctx).conversions?.[ref];
+  const { folders } = await listFolders(ctx);
+  const conversions = stored(ctx).conversions ?? {};
+  const matches = new Set(folders.filter((f) => f.name.toLowerCase() === ref.toLowerCase()).map((f) => f.dataset));
+  for (const r of Object.values(conversions)) {
+    if (r.folder.toLowerCase() === ref.toLowerCase()) matches.add(r.dataset);
+  }
+  if (matches.size > 1) throw new UserError('Several folders have this name. Choose the folder on the right pool.', 409, 'AMBIGUOUS_FOLDER');
+  const [dataset] = matches;
+  return dataset ? conversions[dataset] : undefined;
+}
+
 export async function retryConversion(ctx: AppContext, name: string, passphrase: string | undefined): Promise<Task> {
-  const folder = await getFolder(ctx, name).catch(() => null);
-  const record = Object.values(stored(ctx).conversions ?? {}).find((r) => r.folder.toLowerCase() === name.toLowerCase() || r.dataset === folder?.dataset);
+  const record = await conversionFor(ctx, name);
   if (!record || record.status === 'done') throw new UserError('There is nothing to retry for this folder.', 409, 'NOTHING_TO_RETRY');
   if (record.taskId && ctx.tasks.get(record.taskId)?.status === 'running') throw new UserError('Encryption is still being turned on for this folder.', 409, 'BUSY');
   if (passphrase !== undefined && passphrase !== '') validatePassphrase(passphrase);
@@ -715,7 +728,7 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
     if (!record.switched) {
       await step('Checking space and usage', async () => {
         if (record.renamedOriginal) return;
-        const plan = await checkConversion(ctx, record.folder, { ownRun: true }).catch((err) => {
+        const plan = await checkConversion(ctx, record.dataset, { ownRun: true }).catch((err) => {
           throw new UserError(`The folder couldn’t be checked: ${errorMessage(err)}`, 409, 'CHECK_FAILED');
         });
         if (!plan.allowed) throw new UserError(plan.blockers.map((b) => b.message).join(' '), 409, 'CANNOT_CONVERT');
@@ -739,7 +752,8 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
         if (record.share) return;
         const [share] = await client.call<TnSmbShare[]>('sharing.smb.query', [[['path', '=', record.path]]]);
         record = await patchRecord(ctx, dataset, { share: share ? { id: share.id, wasEnabled: share.enabled } : null });
-        if (share?.enabled) await client.call('sharing.smb.update', [share.id, { enabled: false }]);
+        // A legacy retry may have lost its share record while the original path was absent.
+        if (share?.enabled && !record.renamedOriginal) await client.call('sharing.smb.update', [share.id, { enabled: false }]);
       });
 
       await step('Copying the latest changes', async (report) => {
@@ -883,13 +897,13 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
     }).catch(() => undefined);
   } catch (err) {
     const message = errorMessage(err);
-    if (!record.switched && record.share?.wasEnabled) {
+    if (!record.renamedOriginal && record.share?.wasEnabled) {
       // Before the switch-over the original is untouched: share it again so nothing stays offline.
       await client.call('sharing.smb.update', [record.share.id, { enabled: true }]).catch(() => undefined);
     }
     await updateStored(ctx, (e) => {
       const r = e.conversions?.[dataset];
-      if (r) Object.assign(r, { status: 'failed', error: message, ...(r.switched ? {} : { share: null }) });
+      if (r) Object.assign(r, { status: 'failed', error: message, ...(r.renamedOriginal ? {} : { share: null }) });
     });
     await addNotice(ctx, {
       level: 'error',
@@ -904,7 +918,7 @@ async function runConversion(ctx: AppContext, dataset: string, passphrase: strin
 }
 
 export async function discardConversion(ctx: AppContext, name: string): Promise<Task> {
-  const record = Object.values(stored(ctx).conversions ?? {}).find((r) => r.folder.toLowerCase() === name.toLowerCase());
+  const record = await conversionFor(ctx, name);
   if (!record || record.status === 'done') throw new UserError('There is no attempt to discard for this folder.', 409, 'NOTHING_TO_DISCARD');
   if (record.renamedOriginal || record.switched) {
     throw new UserError('The encrypted copy has already replaced the folder, so the attempt can only be finished. Use Retry.', 409, 'ALREADY_SWITCHED');

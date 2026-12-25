@@ -46,7 +46,7 @@ import { errorMessage } from '../lib/tasks.ts';
 import { foldernameFormat } from '../lib/validators.ts';
 import { dateToIso, formatBytes, GiB, propNumber } from '../truenas/helpers.ts';
 import type { TnDataset, TnDate, TnPool } from '../truenas/types.ts';
-import { createFolder, getFolder, listFolders } from './folders.ts';
+import { createFolder, findFolder, getFolder, listFolders } from './folders.ts';
 import { addNotice } from './notifications.ts';
 import { isSupportedVersion } from './system.ts';
 
@@ -798,6 +798,7 @@ function ignoreMissing(err: unknown): void {
 interface FolderInfo {
   name: string;
   dataset: string;
+  remoteDataset: string;
   usedBytes: number;
   encrypted: boolean;
 }
@@ -825,13 +826,14 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
   const datasets = await folderDatasets(ctx);
   const jobs = ctx.store.get().backups.jobs;
   const picked: FolderInfo[] = names.map((name) => {
-    const f = folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    const f = findFolder(folders, name);
     if (!f) throw new UserError(`There’s no folder called ${name}.`, 400, 'VALIDATION', { folders: `Unknown folder ${name}` });
     if (jobs.some((j) => j.destinationId === d.id && j.dataset === f.dataset)) {
       throw new UserError(`${f.name} is already backed up to ${d.name}.`, 409, 'ALREADY_BACKED_UP', { folders: `${f.name} is already backed up there` });
     }
     const ds = datasets.get(f.dataset);
-    return { name: f.name, dataset: f.dataset, usedBytes: f.usedBytes, encrypted: !!ds?.encrypted };
+    const remoteDataset = `${d.rootDataset}/${slug(f.name, 80)}`;
+    return { name: f.name, dataset: f.dataset, remoteDataset, usedBytes: f.usedBytes, encrypted: !!ds?.encrypted };
   });
   if (d.encryptedOnly) {
     const plain = picked.filter((f) => !f.encrypted);
@@ -856,9 +858,14 @@ export async function prepareBackups(ctx: AppContext, req: NewBackupRequest): Pr
       { folders: 'Not enough space on the destination' },
     );
   }
+  // A job owns its target even before the first replication reaches the other server.
+  const reserved = new Set(ctx.store.get().backups.jobs.filter((j) => j.destinationId === d.id).map((j) => j.remoteDataset));
   for (const f of picked) {
-    const target = `${d.rootDataset}/${slug(f.name, 80)}`;
-    if (p.copies.has(target)) {
+    if (reserved.has(f.remoteDataset)) {
+      throw new UserError(`Another backup uses the same name as ${f.name} on ${d.name}. Choose a different destination.`, 409, 'COPY_EXISTS');
+    }
+    reserved.add(f.remoteDataset);
+    if (p.copies.has(f.remoteDataset)) {
       throw new UserError(`${d.name} still has an older copy of ${f.name}. Wait until it has been removed, or remove it on ${d.name}.`, 409, 'COPY_EXISTS');
     }
   }
@@ -886,7 +893,7 @@ export async function createBackups(ctx: AppContext, plan: BackupPlan, step: Ste
           schedule: toCron(plan.options.schedule),
         },
       ]);
-      const remoteDataset = `${d.rootDataset}/${slug(f.name, 80)}`;
+      const remoteDataset = f.remoteDataset;
       let repl: { id: number };
       try {
         repl = await a.call<{ id: number }>('replication.create', [
@@ -1225,7 +1232,7 @@ export function startRestore(
           report(100, 'The folder is encrypted and still locked. Unlock it, then share it from Folders.');
           return;
         }
-        const original = info.originalExists ? await getFolder(ctx, rec.folder).catch(() => null) : null;
+        const original = info.originalExists ? await getFolder(ctx, rec.dataset).catch(() => null) : null;
         await createFolder(ctx, {
           name,
           pool: req.pool,
@@ -1241,7 +1248,7 @@ export function startRestore(
         message: locked
           ? `The copy from ${dest.name} is in ${name}. It’s encrypted and still locked: unlock it with the folder’s ${info.keyFormat ?? 'key'}, then share it.`
           : `The copy from ${dest.name} is in the new folder ${name}.`,
-        link: `/folders?folder=${encodeURIComponent(name)}`,
+        link: `/folders?folder=${encodeURIComponent(target)}`,
       });
       ctx.bus.changed('folders');
     },

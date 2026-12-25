@@ -367,7 +367,15 @@ describe('turning on encryption for an existing folder', () => {
     expect(edit.body.error.code).toBe('CONVERTING');
 
     await tn.call('pool.dataset.delete', [`HDDs/Retry-unencrypted-${stamp}`]);
-    await finished(await ok<{ task: Task }>('POST', '/api/folders/Retry/encryption/convert/retry', {}));
+    // Simulate an interrupted swap. Only the stored conversion identifies the original now.
+    await tn.call('pool.dataset.rename', ['HDDs/Retry', { new_name: `HDDs/Retry-unencrypted-${stamp}`, force: true }]);
+    await ctx.store.update((s) => { s.encryption!.conversions!['HDDs/Retry']!.renamedOriginal = true; });
+    await tn.call('pool.dataset.create', [{ name: 'SSDs/Retry' }]);
+    const url = '/api/folders/retry/encryption/convert';
+    expect((await call<Any>('POST', `${url}/retry`, {})).body.error?.code).toBe('AMBIGUOUS_FOLDER');
+    await tn.call('pool.dataset.delete', ['SSDs/Retry']);
+    expect((await call<Any>('POST', `${url}/discard`)).body.error?.code).toBe('ALREADY_SWITCHED');
+    await finished(await ok<{ task: Task }>('POST', `${url}/retry`, {}));
     expect((await folder('Retry')).encryption!.mode).toBe('key');
     await finished(await ok<{ task: Task }>('DELETE', '/api/folders/Retry/encryption/safety-copy'));
 

@@ -21,7 +21,7 @@ const who = computed(() => {
 </script>
 
 <template>
-  <RouterLink :to="{ path: '/folders', query: { folder: folder.name } }" class="card folder-card" :aria-label="`${folder.name}, open details`">
+  <RouterLink :to="{ path: '/folders', query: { folder: folder.dataset } }" class="card folder-card" :aria-label="`${folder.name} on ${folder.poolDisplayName}, open details`">
     <div class="row top" style="--gap: 10px">
       <span class="icon" :class="{ system: folder.system }">
         <FolderCog v-if="folder.system" :size="20" />

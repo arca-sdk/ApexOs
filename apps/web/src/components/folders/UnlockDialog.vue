@@ -51,7 +51,7 @@ function submit() {
   }
   localError.value = null;
   const body: UnlockFolderRequest = byKey.value ? { key: key.value } : { passphrase: passphrase.value };
-  void runner.start(api.post<TaskStarted>(`/folders/${encodeURIComponent(props.folder.name)}/unlock`, body));
+  void runner.start(api.post<TaskStarted>(`/folders/${encodeURIComponent(props.folder.dataset)}/unlock`, body));
 }
 </script>
 

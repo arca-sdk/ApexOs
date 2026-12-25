@@ -17,7 +17,7 @@ import { loadScripts } from '../src/lib/install-script.ts';
 import { StateStore } from '../src/lib/store.ts';
 import { TaskManager } from '../src/lib/tasks.ts';
 import { TrueNasManager } from '../src/lib/truenas.ts';
-import { checkBackups, forgetProbes, nextRunAt, receiverUsername, toCron, UNREACHABLE_NOTICE_AFTER_MS } from '../src/services/backups.ts';
+import { checkBackups, createBackups, forgetProbes, nextRunAt, prepareBackups, receiverUsername, toCron, UNREACHABLE_NOTICE_AFTER_MS } from '../src/services/backups.ts';
 import { isShareUser } from '../src/services/users.ts';
 
 const catalogDir = resolve(fileURLToPath(new URL('.', import.meta.url)), '../catalog');
@@ -83,7 +83,7 @@ function notices(title: RegExp): number {
 const addressOf = (m: MockTrueNas) => `http://127.0.0.1:${m.server.port}`;
 /** Makes a simulated dataset an encryption root (the simulator's `DatasetEncryptionState`). */
 const encrypted = (keyFormat: 'HEX' | 'PASSPHRASE', secret: string) => ({ keyFormat, secret, algorithm: 'AES-256-GCM', pbkdf2iters: keyFormat === 'PASSPHRASE' ? 350000 : 0, keyLoaded: true, keylocation: 'prompt' });
-const daily = { schedule: { frequency: 'daily', time: '02:30', weekday: 0 }, keepDays: 14, speedLimitMbps: 100 };
+const daily = { schedule: { frequency: 'daily', time: '02:30', weekday: 0 }, keepDays: 14, speedLimitMbps: 100 } as const;
 
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'apexos-backups-'));
@@ -429,6 +429,15 @@ describe('backups between two servers', () => {
     expect(a.state.snapshots.some((s) => s.dataset === 'HDDs/Photos' && s.name.startsWith('apexosbk-'))).toBe(false);
     expect(b.state.datasets.some((d) => d.id === 'HDDs/apexos-backups/truenas/Photos')).toBe(false);
     expect(ctx.store.get().backups.jobs).toEqual([]);
+  });
+
+  it('reserves a remote dataset before the first copy exists', async () => {
+    for (const name of ['HDDs/Trips', 'SSDs/Trips']) await ctx.truenas.client().call('pool.dataset.create', [{ name }]);
+    const plan = await prepareBackups(ctx, { destinationId: destId, folders: ['HDDs/Trips'], ...daily });
+    await createBackups(ctx, plan, (_, fn) => fn(() => {}));
+    const second = await call('POST', '/api/backups', { destinationId: destId, folders: ['SSDs/Trips'], ...daily });
+    expect(second.body.error?.code).toBe('COPY_EXISTS');
+    expect(ctx.store.get().backups.jobs).toHaveLength(1);
   });
 
   it('removes a destination and everything ApexOs set up there', async () => {

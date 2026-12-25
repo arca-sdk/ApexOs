@@ -23,7 +23,14 @@
   `auth.login_ex` (`PASSWORD_PLAIN`), creates its own API key with `api_key.create`, and stores only the
   key (in `APEXOS_DATA_DIR/state.json`, mode 0600).
 - **Jobs.** Long middleware calls return a job id; the client follows `core.get_jobs` events and
-  reports progress, guarding against jobs that finish before the waiter is registered.
+  reports progress. After reconnecting it subscribes again and checks each outstanding job by ID.
+  A changed boot ID, a missing or replaced job, or two minutes without recovering the connection ends
+  the task with an unknown outcome. ApexOs never resubmits the operation automatically.
+- **Network changes.** After applying a change, ApexOs sends a one-time confirmation token with the
+  running task. An authenticated browser must submit it before the deadline. Only then does ApexOs
+  call `interface.checkin`. TrueNAS rolls back unconfirmed interface changes even if ApexOs exits.
+  Standalone DNS and gateway settings have no TrueNAS rollback timer. Restoring them requires ApexOs
+  to stay running and connected to TrueNAS.
 - **Events.** ApexOs subscribes to pool, dataset, share, user, app, alert, scrub-progress and realtime
   reporting events and turns them into coarse UI topics (`storage`, `folders`, `apps`, …) and metric samples.
 - **Drift tolerance.** TrueNAS stays the source of truth. Pools, shares, users and apps created in the
@@ -72,7 +79,7 @@ be closed and reopened mid-operation; finished tasks also produce a notification
 | Pool | ZFS pool (`pool.create`, `pool.attach`, `pool.replace`, `pool.export`, `pool.import_pool`, `pool.scrub`); display names are stored by ApexOs, ZFS names never change. |
 | Health check | Scrub task (`pool.scrub.create`, weekly with a 35-day threshold) and `pool.scrub` on demand. |
 | Damaged files | `zpool status -v <pool>` through the host helper, classified as app-catalog files (under `catalog.config` → `location`), user files, snapshot entries and deleted/internal entries. Repair deletes catalog files only (`rm -f --`, at most 20, list re-read and paths validated first), then scrubs and runs `catalog.sync`; Reset error count is `zpool clear <pool>`, allowed only after a clean check ApexOs started. |
-| Folder | Top-level dataset `<pool>/<Name>` (`share_type: SMB`, user property `apexos:folder`) + SMB share. |
+| Folder | Top-level dataset `<pool>/<Name>` (`share_type: SMB`, user property `apexos:folder`) + SMB share. Links and mutations use the exact dataset ID. Legacy names must resolve to a single folder. |
 | Folder access | SMB share ACL: public = Everyone (guest share); private = admin + listed users (READ or CHANGE). The filesystem gets a broad NFSv4 ACL (owner full, group/everyone modify, inherited) so whoever the share admits can work with the files; TrueNAS DENY entries and principals ApexOs doesn't manage are preserved. |
 | User | Local TrueNAS user with SMB enabled and no shell. |
 | Location | A folder (or sub-folder such as `Media/Movies`) recorded in ApexOs's preferences; created on first use on the most suitable pool (SSD for apps, largest HDD pool for content). |
@@ -129,8 +136,8 @@ files the owner of their directory. Downloads are always sent as attachments.
   as TrueNAS apps with the user's own credentials, which go into the app configuration only (deleted with
   the app). TrueNAS hides the `tailscale0` interface from `interface.query`, so the tailnet address is
   learned from requests that arrive from 100.64.0.0/10.
-- `state.json` (0600, directory 0700) holds the TrueNAS API key, the session secret and the TOTP secret;
-  it must stay private.
+- `state.json` (0600, directory 0700) holds the TrueNAS API key, session and TOTP secrets and the
+  credentials for retained app databases. Keep it private. See [install scripts](install-scripts.md).
 - The filesystem ACL is deliberately broad (the share ACL is the gate). Local shell users on the NAS
   could therefore read folder contents; ApexOs creates share users without a shell.
 - Serve ApexOs over HTTPS if it is reachable from outside your LAN other than through Tailscale.

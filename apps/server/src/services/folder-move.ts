@@ -504,6 +504,11 @@ async function followNewPath(ctx: AppContext, r: FolderMoveRecord): Promise<void
     for (const [key, path] of Object.entries(s.preferences.locations)) {
       if (path && underPath(path, from)) s.preferences.locations[key as keyof typeof s.preferences.locations] = `${to}${path.slice(from.length)}`;
     }
+    for (const [dataset, db] of Object.entries(s.appDatabases ?? {})) {
+      if (!inside(dataset, r.source)) continue;
+      s.appDatabases![r.target + dataset.slice(r.source.length)] = db;
+      delete s.appDatabases![dataset];
+    }
     for (const record of Object.values(s.apps)) {
       record.directories = record.directories.map((d) =>
         inside(d.dataset, r.source) ? { ...d, dataset: `${r.target}${d.dataset.slice(r.source.length)}`, path: `${to}${d.path.slice(from.length)}` } : d,

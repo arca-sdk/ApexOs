@@ -3,7 +3,7 @@
  *
  * TrueNAS stages interface changes (`interface.update/create/delete`), applies them with
  * `interface.commit` and undoes them by itself unless `interface.checkin` follows within the
- * check-in timeout. Every change ApexOs makes goes through that safety net:
+ * check-in timeout. For port and VLAN changes ApexOs uses that safety net:
  *
  *  1. remember the current DNS servers and gateway;
  *  2. save new DNS servers first: they keep working when a DHCP lease goes away, and TrueNAS doesn't
@@ -11,7 +11,7 @@
  *  3. stage the interface change, then the gateway (now part of TrueNAS's rollback copy);
  *  4. commit with automatic rollback;
  *  5. reach TrueNAS again, at its new address if the one ApexOs uses changed;
- *  6. check in.
+ *  6. wait for an authenticated browser to confirm the applied settings, then check in.
  *
  * If ApexOs can't get through in time, TrueNAS undoes the change on its own. ApexOs then reconnects
  * to the previous address, restores the DNS servers and reports that the old settings are back.
@@ -35,8 +35,8 @@ import type { TaskContext } from '../lib/tasks.ts';
 
 /** Timings of the apply/confirm cycle. Tests shorten them. */
 export const networkTimings = {
-  /** Seconds TrueNAS waits for ApexOs to confirm a change before undoing it. */
-  checkinTimeoutSeconds: Number(process.env.APEXOS_NETWORK_CHECKIN_TIMEOUT) || 60,
+  /** Seconds available for the browser to confirm an applied change. */
+  checkinTimeoutSeconds: Math.max(1, Math.floor(Number(process.env.APEXOS_NETWORK_CHECKIN_TIMEOUT) || 60)),
   /** After that deadline, how long ApexOs keeps trying to reach TrueNAS at its previous address. */
   graceMs: 45_000,
   /** Pause between connection attempts. */
@@ -56,9 +56,9 @@ const STEP = {
   stage: 'Staging the change',
   createVlan: 'Creating the VLAN',
   removeVlan: 'Removing the VLAN',
-  apply: 'Applying (TrueNAS undoes this automatically if ApexOs can’t confirm)',
+  apply: 'Applying temporarily',
   reconnect: 'Reconnecting',
-  confirm: 'Confirming',
+  confirm: 'Waiting for your confirmation',
   finish: 'Finishing up',
   verifyConnection: 'Checking the connection',
   restore: 'Restoring your previous settings' satisfies NetworkRestoreStep,
@@ -562,16 +562,16 @@ async function saveCurrent(ctx: AppContext): Promise<Saved> {
 /** Puts DNS servers and gateway back the way they were before the change (best effort). */
 async function restoreGlobals(client: TrueNasClient, saved: Saved): Promise<string[]> {
   const problems: string[] = [];
+  const failed = (field: string, err: unknown) => {
+    if (connectionLost(err)) throw err;
+    problems.push(`${field}: ${explain(err).message}`);
+  };
   const config = await client.call<TnNetConfig>('network.configuration.config');
   if (!sameList([config.nameserver1, config.nameserver2, config.nameserver3], saved.nameservers)) {
-    await client
-      .call('network.configuration.update', [padNameservers(saved.nameservers)])
-      .catch((err: Error) => problems.push(`DNS servers: ${explain(err).message}`));
+    await client.call('network.configuration.update', [padNameservers(saved.nameservers)]).catch((err) => failed('DNS servers', err));
   }
   if (config.ipv4gateway !== saved.gateway) {
-    await client
-      .call('network.configuration.update', [{ ipv4gateway: saved.gateway }])
-      .catch((err: Error) => problems.push(`gateway: ${explain(err).message}`));
+    await client.call('network.configuration.update', [{ ipv4gateway: saved.gateway }]).catch((err) => failed('gateway', err));
   }
   return problems;
 }
@@ -651,7 +651,9 @@ interface ApplyOptions {
   saved: Saved;
   stageStep: string;
   stage: (client: TrueNasClient) => Promise<void>;
-  /** After the check-in: whether TrueNAS really kept the change. */
+  /** Apply any remaining global settings before asking the browser to confirm. */
+  finish?: (client: TrueNasClient) => Promise<void>;
+  /** Whether TrueNAS applied the requested interface change. */
   verify: (client: TrueNasClient) => Promise<boolean>;
   urls: { during: string[]; after: string[] };
   /** "at its new address 192.168.1.50": where ApexOs looks for the server. */
@@ -674,7 +676,7 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
     }
   });
 
-  let deadline = 0;
+  const deadline = Date.now() + timeout * 1000;
   await t.step(STEP.apply, async () => {
     try {
       await withTimeout(ctx.truenas.client().call('interface.commit', [{ rollback: true, checkin_timeout: timeout }]), networkTimings.commitTimeoutMs);
@@ -684,8 +686,6 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
         throw explain(err);
       }
       // The connection dropped while TrueNAS applied the change: expected when ApexOs's address changes.
-    } finally {
-      deadline = Date.now() + timeout * 1000;
     }
   });
 
@@ -699,7 +699,7 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
         report(
           Math.min(99, ((timeout * 1000 - (deadline - Date.now())) / (timeout * 1000)) * 100),
           left > 0
-            ? `${target}TrueNAS undoes the change in ${left} s unless ApexOs confirms it.`
+            ? `${target}TrueNAS undoes the change in ${left} s unless you confirm it.`
             : `TrueNAS is putting the previous settings back. ${target}`.trim(),
         );
       };
@@ -727,8 +727,12 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
   if (reached) {
     const late = Date.now() > deadline;
     try {
+      const client = ctx.truenas.client();
+      const finish = o.finish;
+      if (finish && !late && (await client.call<number | null>('interface.checkin_waiting')) !== null) {
+        await t.step(STEP.finish, () => finish(client));
+      }
       await t.step(STEP.confirm, async () => {
-        const client = ctx.truenas.client();
         const waiting = await client.call<number | null>('interface.checkin_waiting');
         if (waiting === null) {
           if (await client.call<boolean>('interface.has_pending_changes')) {
@@ -736,6 +740,12 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
             throw new Error('TrueNAS never applied the change.');
           }
           throw new Error('TrueNAS had already undone the change.');
+        }
+        if (late || !(await o.verify(client))) throw new Error('The new network settings are no longer active.');
+        // The server may run on the NAS and still have access when the user's browser is cut off.
+        if (!(await t.requestConfirmation(deadline))) throw new Error('You didn’t confirm the new settings in time.');
+        if (!(await o.verify(client)) || (await client.call('interface.checkin_waiting')) === null || Date.now() >= deadline) {
+          throw new Error('The confirmation window has closed.');
         }
         await client.call('interface.checkin');
         if (!(await o.verify(client))) throw new Error('TrueNAS undid the change before ApexOs could confirm it.');
@@ -751,21 +761,38 @@ async function applyAndConfirm(o: ApplyOptions): Promise<ApplyResult> {
     reason = `ApexOs couldn’t reach the server ${o.where} within ${seconds(timeout)}`;
   }
 
-  await t.step(STEP.restore, async () => {
-    if (!reached || !(await alive(ctx))) {
-      throw new Error(
-        `ApexOs can’t reach the server. TrueNAS puts the previous network settings back by itself ${seconds(timeout)} after a change; if the server stays unreachable, check its screen or your router.`,
-      );
-    }
-    const client = ctx.truenas.client();
-    // Let TrueNAS finish its own rollback first.
-    const until = Date.now() + networkTimings.graceMs;
-    while ((await client.call<number | null>('interface.checkin_waiting')) !== null && Date.now() < until) await sleep(500);
-    if (await client.call<boolean>('interface.has_pending_changes')) await client.call('interface.rollback');
-    const problems = await restoreGlobals(client, o.saved);
-    if (problems.length) throw new Error(`The connection settings are back, but restoring the ${problems.join('; ')} failed.`);
-  });
+  await t.step(STEP.restore, () => restoreAfterChange(ctx, o.saved, { urls: o.urls.after, deadline, verify: o.verify }));
   return { ok: false, reason };
+}
+
+// Rolling back an address can drop a second connection at any point, including after checkin_waiting clears.
+async function restoreAfterChange(
+  ctx: AppContext,
+  saved: Saved,
+  change?: { urls: string[]; deadline: number; verify: ApplyOptions['verify'] },
+): Promise<void> {
+  const until = (change?.deadline ?? Date.now()) + networkTimings.graceMs;
+  const guidance = change ? ' Check the network in TrueNAS.' : '';
+  while (Date.now() < until && (await reach(ctx, change?.urls ?? [saved.url], until, () => undefined))) {
+    try {
+      const client = ctx.truenas.client();
+      if (change) {
+        if ((await client.call('interface.checkin_waiting')) !== null) {
+          await sleep(networkTimings.retryMs);
+          continue;
+        }
+        if (await client.call<boolean>('interface.has_pending_changes')) await client.call('interface.rollback');
+        if (await change.verify(client)) throw new Error('The new network settings are still active. Check them in TrueNAS before trying again.');
+      }
+      const problems = await restoreGlobals(client, saved);
+      if (problems.length) throw new Error(`Couldn’t restore the ${problems.join('; ')}.${guidance}`);
+      return;
+    } catch (err) {
+      if (!connectionLost(err)) throw err;
+      await sleep(networkTimings.retryMs);
+    }
+  }
+  throw new Error(`ApexOs couldn’t verify the previous settings.${guidance}`);
 }
 
 /** Remembers a new TrueNAS address so ApexOs uses it after a restart too. */
@@ -814,18 +841,19 @@ export async function startInterfaceChange(ctx: AppContext, name: string, req: I
   if (!plan.update) return startGlobalChange(ctx, { nameservers: plan.nameservers, gateway: plan.gateway }, `Changing DNS and gateway`);
 
   const update = plan.update;
-  // Clearing DNS servers or the gateway (back to DHCP) waits until the new setup is confirmed.
+  // Clear manual settings once DHCP is active, while TrueNAS can still roll the change back.
   const clearDnsLater = plan.nameservers !== null && plan.nameservers.length === 0;
   const clearGatewayLater = plan.gateway === '';
-  const steps: string[] = [STEP.check, STEP.dns, STEP.stage, STEP.apply, STEP.reconnect, STEP.confirm];
+  const steps: string[] = [STEP.check, STEP.dns, STEP.stage, STEP.apply, STEP.reconnect];
   if (clearDnsLater || clearGatewayLater) steps.push(STEP.finish);
+  steps.push(STEP.confirm);
 
   return ctx.tasks.start({ type: TASK_TYPE, title: `Changing the network settings of ${name}`, ref: name, steps }, async (t) => {
     try {
       const saved = await t.step(STEP.check, () => saveCurrent(ctx));
       if (plan.nameservers?.length) {
         await t.step(STEP.dns, () => ctx.truenas.client().call('network.configuration.update', [padNameservers(plan.nameservers!)]).catch((err) => Promise.reject(explain(err))));
-      } else t.skip(STEP.dns, clearDnsLater ? 'Switched to automatic after confirming' : 'Unchanged');
+      } else t.skip(STEP.dns, clearDnsLater ? 'Switched to automatic after reconnecting' : 'Unchanged');
 
       const result = await applyAndConfirm({
         ctx,
@@ -837,6 +865,12 @@ export async function startInterfaceChange(ctx: AppContext, name: string, req: I
           await client.call('interface.update', [name, update]);
           if (plan.gateway) await stageGateway(client, plan.gateway, plan.staticNetworks);
         },
+        finish: clearDnsLater || clearGatewayLater ? async (client) => {
+          const change: Record<string, string> = {};
+          if (clearDnsLater) Object.assign(change, padNameservers([]));
+          if (clearGatewayLater) change.ipv4gateway = '';
+          await client.call('network.configuration.update', [change]).catch((err) => Promise.reject(explain(err)));
+        } : undefined,
         verify: async (client) => {
           const now = await readInterface(client, name);
           return !!now && now.ipv4_dhcp === update.ipv4_dhcp && aliasKey(now.aliases) === aliasKey(update.aliases);
@@ -852,15 +886,6 @@ export async function startInterfaceChange(ctx: AppContext, name: string, req: I
       });
       if (!result.ok) throw new UserError(`Your previous settings were restored because ${result.reason}.`, 409, 'ROLLED_BACK');
       await rememberUrl(ctx, saved, result.url);
-
-      if (clearDnsLater || clearGatewayLater) {
-        await t.step(STEP.finish, async () => {
-          const change: Record<string, string> = {};
-          if (clearDnsLater) Object.assign(change, padNameservers([]));
-          if (clearGatewayLater) change.ipv4gateway = '';
-          await ctx.truenas.client().call('network.configuration.update', [change]).catch((err) => Promise.reject(explain(err)));
-        });
-      }
     } finally {
       finished(ctx);
     }
@@ -869,20 +894,34 @@ export async function startInterfaceChange(ctx: AppContext, name: string, req: I
 
 /** DNS servers and gateway only. TrueNAS applies these right away; they are not part of its rollback. */
 function startGlobalChange(ctx: AppContext, plan: { nameservers: string[] | null; gateway: string | null }, title: string): Task {
-  const steps = [STEP.check, STEP.dns, STEP.gateway, STEP.verifyConnection];
+  const steps = [STEP.check, STEP.dns, STEP.gateway, STEP.verifyConnection, STEP.confirm];
   return ctx.tasks.start({ type: TASK_TYPE, title, steps }, async (t) => {
     try {
       const saved = await t.step(STEP.check, () => saveCurrent(ctx));
-      if (plan.nameservers) {
-        await t.step(STEP.dns, () => ctx.truenas.client().call('network.configuration.update', [padNameservers(plan.nameservers!)]).catch((err) => Promise.reject(explain(err))));
-      } else t.skip(STEP.dns, 'Unchanged');
-      if (plan.gateway !== null) {
-        await t.step(STEP.gateway, () => ctx.truenas.client().call('network.configuration.update', [{ ipv4gateway: plan.gateway }]).catch((err) => Promise.reject(explain(err))));
-      } else t.skip(STEP.gateway, 'Unchanged');
-      await t.step(STEP.verifyConnection, async () => {
-        const url = await reach(ctx, [saved.url], Date.now() + networkTimings.attemptTimeoutMs * 2, () => undefined);
-        if (!url) throw new Error('ApexOs lost its connection to TrueNAS after the change. Check the gateway in the TrueNAS web interface.');
-      });
+      try {
+        if (plan.nameservers) {
+          await t.step(STEP.dns, () => ctx.truenas.client().call('network.configuration.update', [padNameservers(plan.nameservers!)]));
+        } else t.skip(STEP.dns, 'Unchanged');
+        if (plan.gateway !== null) {
+          await t.step(STEP.gateway, () => ctx.truenas.client().call('network.configuration.update', [{ ipv4gateway: plan.gateway }]));
+        } else t.skip(STEP.gateway, 'Unchanged');
+        await t.step(STEP.verifyConnection, async () => {
+          const url = await reach(ctx, [saved.url], Date.now() + networkTimings.attemptTimeoutMs * 2, () => undefined);
+          if (!url) throw new Error('ApexOs lost its connection to TrueNAS after the change.');
+        });
+        await t.step(STEP.confirm, async () => {
+          if (!(await t.requestConfirmation(Date.now() + networkTimings.checkinTimeoutSeconds * 1000))) {
+            throw new Error('You didn’t confirm the new settings in time.');
+          }
+        });
+      } catch (err) {
+        try {
+          await t.step(STEP.restore, () => restoreAfterChange(ctx, saved));
+        } catch (restoreError) {
+          throw new Error(`${explain(err).message} ${explain(restoreError).message} Check DNS and the gateway in TrueNAS.`);
+        }
+        throw explain(err);
+      }
     } finally {
       finished(ctx);
     }

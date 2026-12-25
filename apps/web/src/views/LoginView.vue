@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /** Sign-in: username and password, then (when two-factor sign-in is on) a code from the authenticator app. */
 import { nextTick, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import type { LoginResponse, LoginVerifyResponse } from '@apexos/api-types';
 import CodeInput from '../components/account/CodeInput.vue';
 import OnboardingFrame from '../components/OnboardingFrame.vue';
 import { ApiError, api, refreshStatus } from '../lib/api.ts';
 
 const router = useRouter();
+const route = useRoute();
 const username = ref('');
 const password = ref('');
 const error = ref('');
@@ -31,7 +32,7 @@ async function focusCode() {
 
 async function finish() {
   await refreshStatus();
-  router.replace('/');
+  router.replace(route.query.network === '1' ? '/settings?section=network' : '/');
 }
 
 async function submit() {

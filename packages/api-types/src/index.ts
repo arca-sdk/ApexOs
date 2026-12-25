@@ -50,6 +50,8 @@ export interface Task {
   steps: TaskStep[];
   startedAt: string;
   finishedAt?: string;
+  /** One-time token issued only once the change is ready for the user to confirm. */
+  confirmation?: { token: string; expiresAt: number };
   ref?: string;
 }
 
@@ -402,7 +404,7 @@ export interface FolderUse {
 }
 
 export interface Folder {
-  /** Folder (and share) name. Immutable. */
+  /** Last component of the dataset id. Only unique within its pool. */
   name: string;
   pool: string;
   poolDisplayName: string;
@@ -417,6 +419,7 @@ export interface Folder {
   system: boolean;
   usedBy: FolderUse[];
   shared: boolean;
+  shareName: string | null;
   /** e.g. `smb://192.168.1.20/Photos` */
   smbUrl: string | null;
   /** e.g. `\\192.168.1.20\Photos` */
@@ -440,6 +443,7 @@ export interface FolderRequest {
 }
 
 /** POST /api/folders  FolderRequest → TaskStarted */
+// In folder routes :name is the URL-encoded dataset (pool%2FName). A legacy bare name must be unambiguous.
 /** PUT /api/folders/:name  Omit<FolderRequest, 'name' | 'pool'> → TaskStarted */
 /** DELETE /api/folders/:name  { confirmName } → TaskStarted */
 
@@ -951,7 +955,7 @@ export interface NetworkSettings extends NetworkInfo {
   pendingChanges: boolean;
   /** Seconds until TrueNAS undoes applied-but-unconfirmed changes; null when nothing is waiting. */
   rollbackSecondsLeft: number | null;
-  /** How long ApexOs gives itself to confirm a change before TrueNAS undoes it. */
+  /** Time allowed for the user to confirm the change from the browser. */
   checkinTimeoutSeconds: number;
 }
 
@@ -990,6 +994,7 @@ export interface VlanCreateRequest {
 }
 
 /** DELETE /api/system/network/vlans/:name → TaskStarted */
+/** POST /api/system/network/confirm  { taskId, token } → { ok } (from the running task’s confirmation) */
 /** POST /api/system/network/discard → { ok } (drops staged changes that were never applied) */
 
 /** Step a network task adds when it had to put the previous settings back (the task then fails). */
@@ -1234,6 +1239,7 @@ export interface UnlockFolderRequest {
   key?: string;
 }
 
+// In folder routes :name is the URL-encoded dataset (pool%2FName). A legacy bare name must be unambiguous.
 /** PUT /api/folders/:name/encryption  ChangeKeyModeRequest → TaskStarted */
 export interface ChangeKeyModeRequest {
   mode: Exclude<EncryptionMode, 'none'>;
@@ -1288,7 +1294,7 @@ export interface RecoveryKeyStatus {
 // --- File browser ---
 // Browse and organize the files inside the folders ApexOs lists. Paths are always relative to the
 // folder ('' is the folder itself, segments separated by '/'); the server resolves and checks them.
-// `folder` is a folder name as in GET /api/folders (or `pool/Name` when two pools have the same name).
+// `folder` is the dataset id from GET /api/folders. Bare names work only if unambiguous.
 
 /** `link`: a symbolic link (shown, never opened or followed). `other`: devices, sockets and the like. */
 export type FileEntryType = 'folder' | 'file' | 'link' | 'other';
@@ -1559,6 +1565,7 @@ export interface UpdateDestinationRequest {
 /** POST /api/backups  NewBackupRequest → TaskStarted */
 export interface NewBackupRequest extends BackupOptions {
   destinationId: string;
+  /** Dataset ids from GET /api/folders. */
   folders: string[];
 }
 

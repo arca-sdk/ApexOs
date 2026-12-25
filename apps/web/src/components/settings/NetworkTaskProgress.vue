@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /** Live progress of a network change, with the countdown while TrueNAS waits, and how it ended. */
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { CircleCheck, RotateCcw, TriangleAlert } from 'lucide-vue-next';
 import type { Task } from '@apexos/api-types';
 import TaskItem from '../notifications/TaskItem.vue';
+import { api } from '../../lib/api.ts';
 import { live } from '../../lib/events.ts';
 import { outcome } from './network.ts';
 
@@ -13,6 +14,32 @@ const props = defineProps<{
   newUrl?: string | null;
   savedText?: string;
 }>();
+
+const busy = ref(false);
+const confirmError = ref('');
+const now = ref(Date.now());
+const secondsLeft = computed(() => Math.max(0, Math.ceil(((props.task.confirmation?.expiresAt ?? 0) - now.value) / 1000)));
+watch(() => props.task.confirmation?.token, (token, _, onCleanup) => {
+  busy.value = false;
+  confirmError.value = '';
+  if (!token) return;
+  now.value = Date.now();
+  const timer = setInterval(() => { now.value = Date.now(); }, 500);
+  onCleanup(() => clearInterval(timer));
+}, { immediate: true });
+
+async function keep() {
+  const token = props.task.confirmation?.token;
+  if (!token || busy.value) return;
+  busy.value = true;
+  confirmError.value = '';
+  try {
+    await api.post('/system/network/confirm', { taskId: props.task.id, token });
+  } catch (err) {
+    confirmError.value = err instanceof Error ? err.message : String(err);
+    busy.value = false;
+  }
+}
 
 const result = computed(() => outcome(props.task));
 const waitingStep = computed(() =>
@@ -31,12 +58,18 @@ const shown = computed<Task>(() => ({
     <TaskItem :task="shown" show-steps />
     <div aria-live="polite" class="stack" style="--gap: 10px">
       <p v-if="waitingStep?.message" class="callout small countdown">{{ waitingStep.message }}</p>
-      <p v-if="result === 'running' && !live.connected" class="callout warn small">
-        ApexOs isn’t answering right now. That’s expected if it runs on this server and its address is changing.
-        <template v-if="newUrl">
-          If this page doesn’t recover, open ApexOs at <a :href="newUrl">{{ newUrl.replace(/\/settings.*$/, '') }}</a>.
-        </template>
+      <p v-if="result === 'running' && newUrl" class="callout warn small">
+        Open <a :href="newUrl" target="_blank" rel="noopener">{{ newUrl.replace(/\/settings.*$/, '') }}</a> and sign in to keep the settings at the new address.
       </p>
+      <p v-else-if="result === 'running' && !live.connected" class="callout warn small">
+        ApexOs isn’t answering. If the address changed, open Settings → Network at the new address to confirm.
+      </p>
+      <div v-if="task.confirmation && !newUrl" class="callout warn stack countdown" style="--gap: 8px">
+        <strong>Do the new network settings work?</strong>
+        <span>Confirm within {{ secondsLeft }} seconds to keep the change. Otherwise ApexOs will try to restore the previous settings.</span>
+        <div><button class="btn primary" :disabled="busy" @click="keep">{{ busy ? 'Confirming…' : 'Keep settings' }}</button></div>
+        <span v-if="confirmError" role="alert" class="small">{{ confirmError }}</span>
+      </div>
       <p v-if="result === 'saved'" class="callout ok row" style="--gap: 8px">
         <CircleCheck :size="18" style="color: var(--ok); flex: none" />
         <span>{{ savedText ?? 'Saved. The new settings work and are kept.' }}</span>

@@ -15,9 +15,11 @@ import { UserError } from '../lib/errors.ts';
 import { SharedCall } from '../lib/shared-call.ts';
 import { expandString, expandValue, parseSpec, presentQuestions, resolveAnswers, ScriptError, type InstallScript, type MacroContext } from '../lib/install-script.ts';
 import { errorMessage, type TaskContext } from '../lib/tasks.ts';
-import type { InstalledAppRecord } from '../lib/store.ts';
+import { forgetDatabases, type AppDatabase, type InstalledAppRecord } from '../lib/store.ts';
 import type { TnApp, TnCatalogApp, TnDataset, TnDockerConfig, TnDockerStatus, TnGpuChoice, TnGpuValues, TnSystemInfo } from '../truenas/types.ts';
+import { DATABASE_ID, databaseQuestions, prepareDatabase, retainDatabase } from './app-databases.ts';
 import { assertAppsNotMoving } from './apps-pool.ts';
+import { getDataset } from './datasets.ts';
 import { catalogAppUsesGpus, gpuAppValues, gpuEnabled, gpuValues, readGpus, readGpusCached } from './gpus.ts';
 import { ensureLocation, listLocations, locationDef } from './locations.ts';
 import { lanIp } from './system.ts';
@@ -151,11 +153,17 @@ export async function getCatalogApp(ctx: AppContext, id: string, train?: string)
     uniqueAppName(client, app.name),
     catalogAppUsesGpus(client, app.name, app.train),
   ]);
+  let questions = script ? presentQuestions(script) : [];
+  const database = script?.ensure_directories_exists?.find((d) => d.snapshot?.id === 'postgres');
+  if (database && requirements) {
+    const path = database.path.replace(/^\$LOCATION\((\w+)\)/, (macro, id) => requirements.locations.find((l) => l.id === id)?.path ?? macro);
+    if (path.startsWith('/mnt/')) questions = await databaseQuestions(ctx, app.name, path, questions);
+  }
   return {
     ...toCatalogApp(ctx, app),
     screenshots: app.screenshots ?? [],
     sources: app.sources ?? [],
-    questions: script ? presentQuestions(script) : [],
+    questions,
     requirements,
     suggestedName,
     gpu: usesGpus ? (await readGpus(client)).summary : null,
@@ -227,6 +235,7 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
   };
 
   let values: Record<string, unknown> = {};
+  let recovered: { dataset: string; db: AppDatabase } | undefined;
   if (script) {
     const answers = await task.step('Checking requirements', async () => {
       const check = await checkRequirements(ctx, script);
@@ -247,12 +256,21 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
         report(((i + 1) / (ids.length + 1)) * 60);
       }
       const mctx = await macroContext(ctx, answers);
+      try {
+        values = expandValue(script.app_values, mctx) as Record<string, unknown>;
+      } catch (err) {
+        throw err instanceof ScriptError ? new UserError(err.message, 400, 'SCRIPT_ERROR') : err;
+      }
       for (const dir of script.ensure_directories_exists ?? []) {
         const path = String(expandString(dir.path, mctx));
         const dataset = path.replace(/^\/mnt\//, '');
-        if (!(await datasetExists(client, dataset))) {
-          await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS', create_ancestors: true }]);
-        }
+        const existing = await getDataset(client, dataset);
+        const db = dir.snapshot?.id === 'postgres' ? await prepareDatabase(ctx, app.name, dataset, existing, values, req.answers ?? {}) : undefined;
+        if (!existing) {
+          // Create and tag together so a failed preparation never leaves an unmarked database.
+          const user_properties = db ? [{ key: DATABASE_ID, value: db.id }] : undefined;
+          await client.call('pool.dataset.create', [{ name: dataset, type: 'FILESYSTEM', share_type: 'APPS', create_ancestors: true, user_properties }]);
+        } else if (db) recovered = { dataset, db };
         const owner = dir.owner;
         if (owner && owner.user !== 'apps') {
           await client.job('filesystem.chown', [{ path, user: owner.user, group: owner.group ?? owner.user, options: { recursive: false } }]);
@@ -260,11 +278,6 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
         record.directories.push({ dataset, path, snapshotId: dir.snapshot?.id });
       }
       record.locations = [...ids];
-      try {
-        values = expandValue(script.app_values, mctx) as Record<string, unknown>;
-      } catch (err) {
-        throw err instanceof ScriptError ? new UserError(err.message, 400, 'SCRIPT_ERROR') : err;
-      }
     });
   }
 
@@ -277,6 +290,7 @@ async function runInstall(ctx: AppContext, req: InstallRequest, requestedName: s
   await createCatalogApp(ctx, task, 'Installing the app', { name, catalogApp: app.name, train: app.train, values });
   await ctx.store.update((s) => {
     s.apps[name] = record;
+    if (recovered) (s.appDatabases ??= {})[recovered.dataset] = recovered.db;
   });
   ctx.bus.changed('locations');
   if (gpus) await finishGpuSettings(ctx, task, name, app.name, gpus);
@@ -521,8 +535,9 @@ export async function startUninstall(ctx: AppContext, name: string, removeData: 
     { type: 'app-uninstall', title: `Uninstalling ${displayName(app)}`, ref: displayName(app), steps: removeData ? ['Removing the app', 'Removing app data'] : ['Removing the app'] },
     async (task) => {
       const client = ctx.truenas.client();
-      await deleteApp(ctx, task, 'Removing the app', name, removeData);
       const record = ctx.store.get().apps[name];
+      if (!removeData && record) await retainDatabase(ctx, name, record);
+      await deleteApp(ctx, task, 'Removing the app', name, removeData);
       if (removeData && record) {
         await task.step('Removing app data', async () => {
           const others = Object.entries(ctx.store.get().apps).filter(([n]) => n !== name);
@@ -531,14 +546,16 @@ export async function startUninstall(ctx: AppContext, name: string, removeData: 
           const roots = new Set<string>();
           for (const dir of record.directories) {
             const parts = dir.dataset.split('/');
-            if (parts.length < 3) continue;
-            roots.add(parts.slice(0, 3).join('/'));
+            // A location can itself be nested. Never truncate it to a fixed number of path components.
+            if (parts.length < 4 || parts.at(-2) !== record.catalogApp) continue;
+            roots.add(parts.slice(0, -1).join('/'));
           }
           for (const root of roots) {
             const usedByOther = others.some(([, r]) => r.directories.some((d) => d.dataset === root || d.dataset.startsWith(`${root}/`)));
             const isLocation = Object.values(ctx.store.get().preferences.locations).some((p) => p === `/mnt/${root}` || p?.startsWith(`/mnt/${root}/`));
             if (usedByOther || isLocation) continue;
             if (await datasetExists(client, root)) await client.call('pool.dataset.delete', [root, { recursive: true, force: true }]);
+            await ctx.store.update((s) => forgetDatabases(s, root));
           }
         });
       }

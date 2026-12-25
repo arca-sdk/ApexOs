@@ -26,7 +26,7 @@ const own = computed(() => !!enc.value && enc.value.mode !== 'none' && !enc.valu
 const converting = computed(() => !!conv.value && conv.value.state !== 'done');
 const convTask = computed(() => (conv.value?.taskId ? (live.tasks[conv.value.taskId] ?? null) : null));
 const lockableApps = computed(() => props.folder.usedBy.filter((u) => u.type === 'app').map((u) => u.name));
-const base = computed(() => `/folders/${encodeURIComponent(props.folder.name)}`);
+const base = computed(() => `/folders/${encodeURIComponent(props.folder.dataset)}`);
 
 type DialogName = 'lock' | 'unlock' | 'mode' | 'encrypt' | 'retry' | 'discard' | 'safety';
 const dialog = ref<DialogName | null>(null);

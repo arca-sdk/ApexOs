@@ -227,14 +227,14 @@ async function submit() {
   };
   try {
     if (props.folder) {
-      await runTask(api.put<TaskStarted>(`/folders/${encodeURIComponent(props.folder.name)}`, body));
-      emit('done', props.folder.name);
+      await runTask(api.put<TaskStarted>(`/folders/${encodeURIComponent(props.folder.dataset)}`, body));
+      emit('done', props.folder.dataset);
     } else {
       const name = form.name.trim();
       const encryption = form.encryption === 'passphrase' ? { mode: form.encryption, passphrase: form.passphrase } : { mode: form.encryption };
       await runTask(api.post<TaskStarted>('/folders', { name, pool: form.pool, ...body, encryption } satisfies FolderRequest));
       form.passphrase = form.passphraseAgain = '';
-      emit('done', name);
+      emit('done', `${form.pool}/${name}`);
     }
   } catch (e) {
     if (e instanceof ApiError && Object.keys(e.fields).length) {

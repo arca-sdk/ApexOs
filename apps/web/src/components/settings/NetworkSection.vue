@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * The server's network: router and DNS servers, network ports (DHCP or a fixed address) and VLANs.
- * Every change runs as a server task that TrueNAS undoes by itself unless ApexOs confirms it.
+ * A change is kept only after an explicit browser confirmation.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Cable, Layers, Pencil, Plus, Trash2, X } from 'lucide-vue-next';
@@ -137,9 +137,15 @@ function vlanLine(i: NetworkInterfaceSettings): string {
   <section class="card stack" aria-labelledby="ns-h">
     <h2 id="ns-h">Network</h2>
     <p class="muted small">
-      How your server connects to your network. Every change is tried out first: if ApexOs can’t reach the server afterwards, TrueNAS
-      puts the previous settings back by itself.
+      Try a change, then choose Keep settings to confirm it. If you lose access, wait for the previous settings to come back.
     </p>
+    <div v-if="recent" class="card flat recent">
+      <button v-if="!running" class="btn ghost small dismiss" aria-label="Hide this result" @click="dismissed = new Set([...dismissed, recent.id])">
+        <X :size="14" />
+      </button>
+      <NetworkTaskProgress :task="recent" />
+    </div>
+
     <PageState :loading="loading" :error="error" @retry="retry">
       <template v-if="info">
         <div v-if="info.pendingChanges" class="callout warn stack" style="--gap: 8px">
@@ -156,13 +162,6 @@ function vlanLine(i: NetworkInterfaceSettings): string {
           TrueNAS is trying out new network settings, probably from the TrueNAS web interface. Unless they are confirmed there, it puts the
           previous settings back in {{ info.rollbackSecondsLeft }} seconds.
         </p>
-
-        <div v-if="recent" class="card flat recent">
-          <button v-if="!running" class="btn ghost small dismiss" aria-label="Hide this result" @click="dismissed = new Set([...dismissed, recent.id])">
-            <X :size="14" />
-          </button>
-          <NetworkTaskProgress :task="recent" />
-        </div>
 
         <div class="stack" style="--gap: 10px">
           <div class="row wrap" style="--gap: 8px">

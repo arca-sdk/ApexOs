@@ -94,3 +94,15 @@ Unknown `$NAMES` are left as text and reported by the validator (`pnpm --filter 
 6. Record which locations the app uses (so they cannot be moved while the app is installed).
 
 Upgrades snapshot every directory that declares `snapshot`, then run `app.upgrade`.
+
+## Reinstalling with existing data
+
+For Immich, Nextcloud, Paperless-ngx and Vaultwarden, the directory with snapshot ID `postgres`
+holds a persistent database. ApexOs saves its password and, for Paperless, its secret key in the
+private server state before starting the app. Only a random identifier goes in the ZFS user property
+`apexos:database-id`. The app, dataset path and identifier must match before ApexOs reuses credentials.
+
+Uninstalling with the data kept also captures these settings from older installations before removing
+the app. When ApexOs has no matching record, the installer asks for the original values and saves
+them only after the install succeeds, so you can correct a typo on retry. Deleting the
+app’s data removes the associated credentials. Nothing in the catalog response contains the saved values.

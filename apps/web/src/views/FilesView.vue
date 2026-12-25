@@ -1,14 +1,15 @@
 <script setup lang="ts">
-/** /files lists the folders; /files?folder=<name>&path=<sub/path> browses one of them. */
+/** /files lists the folders; /files?folder=<pool/name>&path=<sub/path> browses one of them. */
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Folder, FolderLock, Lock } from 'lucide-vue-next';
-import type { FileRoot, FileRootsResponse } from '@apexos/api-types';
+import type { FileRootsResponse } from '@apexos/api-types';
 import PageState from '../components/PageState.vue';
 import FileBrowser from '../components/files/FileBrowser.vue';
 import UploadConflictDialog from '../components/files/UploadConflictDialog.vue';
 import UploadPanel from '../components/files/UploadPanel.vue';
 import { uploads } from '../components/files/uploads.ts';
+import { folderFromLink } from '../components/folders/folderRules.ts';
 import { api } from '../lib/api.ts';
 import { onServerChange } from '../lib/events.ts';
 
@@ -41,26 +42,11 @@ onServerChange(['folders', 'storage'], load);
 
 const folderRef = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null));
 const path = computed(() => (typeof route.query.path === 'string' ? route.query.path.replace(/^\/+|\/+$/g, '') : ''));
-const root = computed<FileRoot | null>(() => {
-  const ref = folderRef.value;
-  if (!ref || !roots.value) return null;
-  const lower = ref.toLowerCase();
-  return roots.value.folders.find((f) => f.dataset === ref) ?? roots.value.folders.find((f) => f.name === ref) ?? roots.value.folders.find((f) => f.name.toLowerCase() === lower) ?? null;
-});
-/** Folder names are unique per pool; show the pool when the same name exists twice. */
-const duplicated = computed(() => {
-  const seen = new Map<string, number>();
-  for (const f of roots.value?.folders ?? []) seen.set(f.name.toLowerCase(), (seen.get(f.name.toLowerCase()) ?? 0) + 1);
-  return (f: FileRoot) => (seen.get(f.name.toLowerCase()) ?? 0) > 1;
-});
-
-function folderQuery(f: FileRoot): string {
-  return duplicated.value(f) ? f.dataset : f.name;
-}
+const root = computed(() => folderFromLink(roots.value?.folders ?? [], folderRef.value));
 
 function navigate(next: string) {
   if (!root.value) return;
-  void router.push({ path: '/files', query: next ? { folder: folderQuery(root.value), path: next } : { folder: folderQuery(root.value) } });
+  void router.push({ path: '/files', query: next ? { folder: root.value.dataset, path: next } : { folder: root.value.dataset } });
 }
 </script>
 
@@ -88,7 +74,7 @@ function navigate(next: string) {
                 <span class="badge warn"><Lock :size="12" /> Locked</span>
               </div>
             </div>
-            <RouterLink v-else class="card folder-card" :to="{ path: '/files', query: { folder: folderQuery(f) } }">
+            <RouterLink v-else class="card folder-card" :to="{ path: '/files', query: { folder: f.dataset } }">
               <Folder :size="22" aria-hidden="true" class="folder-icon" />
               <div class="stack" style="--gap: 2px; min-width: 0">
                 <strong class="ellipsis">{{ f.name }}</strong>
@@ -106,7 +92,7 @@ function navigate(next: string) {
       </section>
 
       <div v-else-if="!root" class="callout warn stack" style="--gap: 10px" role="status">
-        <p>There’s no folder called “{{ folderRef }}”. It may have been renamed or deleted.</p>
+        <p>This link doesn’t identify a single folder. Choose the folder and pool from the list.</p>
         <div><RouterLink to="/files" class="btn small">Show all folders</RouterLink></div>
       </div>
 
@@ -116,10 +102,10 @@ function navigate(next: string) {
           <h2>{{ root.name }} is locked</h2>
         </div>
         <p class="muted">This folder is encrypted and its key isn’t loaded, so its files can’t be shown or changed. Unlock it, then come back.</p>
-        <div><RouterLink :to="{ path: '/folders', query: { folder: root.name } }" class="btn">Go to the folder</RouterLink></div>
+        <div><RouterLink :to="{ path: '/folders', query: { folder: root.dataset } }" class="btn">Go to the folder</RouterLink></div>
       </div>
 
-      <FileBrowser v-else :key="root.dataset" :root="root" :path="path" :link-folder="folderQuery(root)" @navigate="navigate" />
+      <FileBrowser v-else :key="root.dataset" :root="root" :path="path" @navigate="navigate" />
     </template>
   </PageState>
 

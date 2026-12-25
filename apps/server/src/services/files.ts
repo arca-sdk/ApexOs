@@ -236,7 +236,8 @@ async function loadFolder(client: TrueNasClient, ref: unknown): Promise<FolderRo
   let ds = ref.includes('/') ? folders.find((d) => d.id === ref) : undefined;
   if (!ds) {
     const matches = folders.filter((d) => d.id.split('/')[1]!.toLowerCase() === ref.toLowerCase());
-    ds = matches.find((d) => d.id.split('/')[1] === ref) ?? matches[0];
+    if (matches.length > 1) throw new UserError('Several folders have this name. Choose the folder on the right pool.', 409, 'AMBIGUOUS_FOLDER');
+    ds = matches[0];
   }
   if (!ds) throw new UserError(`There’s no folder called “${ref}”.`, 404, 'NOT_FOUND');
   const root = `/mnt/${ds.id}`;

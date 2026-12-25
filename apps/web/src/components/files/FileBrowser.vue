@@ -32,8 +32,7 @@ import NameDialog from './NameDialog.vue';
 import { downloadAll, itemsLabel, joinPath, parentPath, SORT_LABELS, viewPrefs } from './files.ts';
 import { filesFromDrop, filesFromInput, onUploaded, queueUpload, uploadErrorText } from './uploads.ts';
 
-/** `linkFolder`: how the folder is named in /files links (the name, or `pool/Name` when two pools share it). */
-const props = defineProps<{ root: FileRoot; path: string; linkFolder: string }>();
+const props = defineProps<{ root: FileRoot; path: string }>();
 const emit = defineEmits<{ navigate: [path: string] }>();
 
 const PAGE = 200;
@@ -441,7 +440,7 @@ watch(selected, (sel) => {
           <RouterLink
             v-if="i < crumbs.length - 1"
             class="crumb-link"
-            :to="{ path: '/files', query: c.path ? { folder: linkFolder, path: c.path } : { folder: linkFolder } }"
+            :to="{ path: '/files', query: c.path ? { folder: root.dataset, path: c.path } : { folder: root.dataset } }"
           >{{ c.name }}</RouterLink>
           <span v-else class="crumb-current" aria-current="location">{{ c.name }}</span>
         </li>

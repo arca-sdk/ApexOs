@@ -8,6 +8,7 @@ import DeleteFolderDialog from '../components/folders/DeleteFolderDialog.vue';
 import FolderCard from '../components/folders/FolderCard.vue';
 import FolderPanel from '../components/folders/FolderPanel.vue';
 import FolderWizard from '../components/folders/FolderWizard.vue';
+import { folderFromLink } from '../components/folders/folderRules.ts';
 import { api } from '../lib/api.ts';
 import { onServerChange } from '../lib/events.ts';
 
@@ -45,17 +46,13 @@ const personal = computed(() => data.value?.folders.filter((f) => !f.system) ?? 
 const missingFromRecovery = computed(() => data.value?.folders.filter((f) => f.encryption?.notInRecoveryFile) ?? []);
 const system = computed(() => data.value?.folders.filter((f) => f.system) ?? []);
 
-// ---- selection via the URL (/folders?folder=Name) so every folder has a direct link ----
-const selectedName = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null));
-const selected = computed<Folder | null>(() => {
-  if (!selectedName.value || !data.value) return null;
-  const lower = selectedName.value.toLowerCase();
-  return data.value.folders.find((f) => f.name.toLowerCase() === lower) ?? null;
-});
-const missing = computed(() => !!selectedName.value && !!data.value && !selected.value);
+// ---- selection via the URL (/folders?folder=pool/Name) so every folder has a direct link ----
+const selectedRef = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null));
+const selected = computed(() => folderFromLink(data.value?.folders ?? [], selectedRef.value));
+const missing = computed(() => !!selectedRef.value && !!data.value && !selected.value);
 
-function openFolder(name: string) {
-  router.push({ path: '/folders', query: { folder: name } });
+function openFolder(dataset: string) {
+  router.push({ path: '/folders', query: { folder: dataset } });
 }
 function closePanel() {
   router.replace({ path: '/folders' });
@@ -79,12 +76,12 @@ function editFolder(folder: Folder) {
 }
 function closeWizard() {
   wizard.value = null;
-  if (route.query.new) router.replace({ path: '/folders', query: selectedName.value ? { folder: selectedName.value } : {} });
+  if (route.query.new) router.replace({ path: '/folders', query: selectedRef.value ? { folder: selectedRef.value } : {} });
 }
-async function wizardDone(name: string) {
+async function wizardDone(dataset: string) {
   wizard.value = null;
   await load();
-  openFolder(name);
+  openFolder(dataset);
 }
 
 // ---- delete ----
@@ -109,7 +106,7 @@ async function deleted() {
   <PageState :loading="loading" :error="error" @retry="retry">
     <div v-if="data" class="stack" style="--gap: 32px">
       <p v-if="missing" class="callout warn" role="status">
-        There’s no folder called “{{ selectedName }}”. It may have been deleted.
+        This link doesn’t identify a single folder. Choose the folder and pool below.
         <button class="btn ghost small" @click="closePanel">Dismiss</button>
       </p>
 

@@ -25,7 +25,10 @@ export const router = createRouter({
 /** Sends the user to the first unfinished onboarding step. */
 export function onboardingRedirect(to: RouteLocationNormalized): string | undefined {
   if (session.needsAccount) return to.name === 'welcome' ? undefined : '/welcome';
-  if (!session.authenticated) return to.meta.public ? undefined : `/login`;
+  if (!session.authenticated) {
+    if (to.meta.public) return undefined;
+    return to.name === 'settings' && to.query.section === 'network' ? '/login?network=1' : '/login';
+  }
   if (!session.truenasConfigured || !session.truenasConnected) return to.name === 'connect' ? undefined : '/connect';
   if (!session.setupComplete) return to.name === 'setup' ? undefined : '/setup';
   if (to.name === 'welcome' || to.name === 'login' || to.name === 'setup') return '/';

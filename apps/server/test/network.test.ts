@@ -46,8 +46,22 @@ async function settle(started: { task: Task }): Promise<Task> {
   throw new Error('Task did not finish');
 }
 
+async function pendingConfirmation(id: string) {
+  for (let i = 0; i < 300; i++) {
+    const task = (await ok<Task[]>('GET', '/api/tasks')).find((t) => t.id === id)!;
+    if (task.confirmation) return { taskId: id, token: task.confirmation.token };
+    if (task.status !== 'running') throw new Error(task.error ?? 'Network change finished without confirmation');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error('No network confirmation request');
+}
+
 async function succeeds(method: string, url: string, payload?: unknown): Promise<Task> {
-  const task = await settle(await ok<{ task: Task }>(method, url, payload));
+  const started = await ok<{ task: Task }>(method, url, payload);
+  const confirmation = await pendingConfirmation(started.task.id);
+  await ok('POST', '/api/system/network/confirm', confirmation);
+  expect((await call('POST', '/api/system/network/confirm', confirmation)).status).toBe(409);
+  const task = await settle(started);
   if (task.status !== 'success') throw new Error(`Task "${task.title}" failed: ${task.error}\n${JSON.stringify(task.steps, null, 1)}`);
   return task;
 }
@@ -199,9 +213,9 @@ describe('changing a port', () => {
       ['Checking the current settings', 'success'],
       ['Saving DNS servers', 'success'],
       ['Staging the change', 'success'],
-      ['Applying (TrueNAS undoes this automatically if ApexOs can’t confirm)', 'success'],
+      ['Applying temporarily', 'success'],
       ['Reconnecting', 'success'],
-      ['Confirming', 'success'],
+      ['Waiting for your confirmation', 'success'],
     ]);
     const n = await network();
     expect(port(n, 'enp5s0')).toMatchObject({
@@ -234,7 +248,7 @@ describe('changing a port', () => {
       acknowledgeConnectionRisk: true,
     });
     expect(task.steps.find((s) => s.name === 'Saving DNS servers')?.status).toBe('skipped');
-    expect(task.steps.at(-1)).toMatchObject({ name: 'Finishing up', status: 'success' });
+    expect(task.steps.at(-2)).toMatchObject({ name: 'Finishing up', status: 'success' });
     const n = await network();
     expect(port(n, 'enp5s0')).toMatchObject({ mode: 'dhcp', configuredAddresses: [], liveAddresses: [{ address: '192.168.1.20', prefix: 24 }] });
     expect(n).toMatchObject({ configuredNameservers: [], configuredGateway: '', nameserversFromDhcp: true, gatewayFromDhcp: true, dhcpInterface: 'enp5s0' });
@@ -253,7 +267,7 @@ describe('changing a port', () => {
 describe('DNS servers and gateway', () => {
   it('sets them by hand and back to automatic', async () => {
     const task = await succeeds('PUT', '/api/system/network/dns', { nameservers: ['1.1.1.1', '9.9.9.9'], gateway: '192.168.1.254' });
-    expect(task.steps.map((s) => s.status)).toEqual(['success', 'success', 'success', 'success']);
+    expect(task.steps.map((s) => s.status)).toEqual(['success', 'success', 'success', 'success', 'success']);
     let n = await network();
     expect(n).toMatchObject({ nameservers: ['1.1.1.1', '9.9.9.9'], gateway: ['192.168.1.254'], configuredGateway: '192.168.1.254', nameserversFromDhcp: false, gatewayFromDhcp: false });
 
@@ -267,6 +281,32 @@ describe('DNS servers and gateway', () => {
 });
 
 describe('when ApexOs cannot confirm', () => {
+  it('rolls back without browser confirmation even when ApexOs can reach TrueNAS', async () => {
+    const started = await ok<{ task: Task }>('PUT', '/api/system/network/interfaces/enp5s0', {
+      mode: 'static', address: '192.168.1.77', prefix: 24, nameservers: ['1.1.1.1'], acknowledgeConnectionRisk: true,
+    });
+    const pending = await pendingConfirmation(started.task.id);
+    expect(port(await network(), 'enp5s0').liveAddresses[0]?.address).toBe('192.168.1.77');
+    expect(await ctx.truenas.client().call('core.ping')).toBe('pong');
+    const url = '/api/system/network/confirm';
+    expect((await app.inject({ method: 'POST', url, payload: pending })).statusCode).toBe(401);
+    expect((await call('POST', url, { ...pending, token: started.task.id })).status).toBe(409);
+    const task = await settle(started);
+    expect(task.status).toBe('failed');
+    expect(task.error).toMatch(/didn’t confirm/);
+    expect((await call('POST', url, pending)).status).toBe(409);
+    const restored = await network();
+    expect(port(restored, 'enp5s0').liveAddresses[0]?.address).toBe('192.168.1.20');
+    expect(restored.configuredNameservers).toEqual([]);
+  });
+
+  it('restores unconfirmed standalone gateway and DNS changes', async () => {
+    const started = await ok<{ task: Task }>('PUT', '/api/system/network/dns', { nameservers: ['1.1.1.1'], gateway: '192.168.1.254' });
+    await pendingConfirmation(started.task.id);
+    expect((await settle(started)).status).toBe('failed');
+    expect(await network()).toMatchObject({ configuredGateway: '', configuredNameservers: [] });
+  });
+
   it('reports that TrueNAS put the previous settings back and restores the DNS servers', async () => {
     Object.assign(networkTimings, { checkinTimeoutSeconds: 1 });
     mock.cutConnectionOnNextCommit();

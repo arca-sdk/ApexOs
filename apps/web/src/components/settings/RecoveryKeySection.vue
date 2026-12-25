@@ -109,7 +109,7 @@ const changed = computed(() => status.value?.addedSinceDownload ?? 0);
             <li v-for="f in status.keyFolders" :key="f.dataset" class="row" style="--gap: 10px">
               <CircleCheck v-if="f.inFile" :size="16" class="ok-icon" />
               <CircleAlert v-else :size="16" class="warn-icon" />
-              <RouterLink :to="{ path: '/folders', query: { folder: f.name } }">{{ f.name }}</RouterLink>
+              <RouterLink :to="{ path: '/folders', query: { folder: f.dataset } }">{{ f.name }}</RouterLink>
               <span class="small muted">on {{ f.pool }}</span>
               <span class="spacer" />
               <span class="small" :class="f.inFile ? 'muted' : 'warn-text'">{{ f.inFile ? 'In your file' : 'Not in your file yet' }}</span>

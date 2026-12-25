@@ -21,7 +21,7 @@ async function confirm() {
   busy.value = true;
   error.value = null;
   try {
-    await runTask(api.del<TaskStarted>(`/folders/${encodeURIComponent(props.folder.name)}`, { confirmName: props.folder.name }));
+    await runTask(api.del<TaskStarted>(`/folders/${encodeURIComponent(props.folder.dataset)}`, { confirmName: props.folder.name }));
     emit('deleted');
   } catch (e) {
     if (e instanceof ApiError && e.code === 'IN_USE') inUseMessage.value = e.message;
@@ -60,8 +60,8 @@ async function confirm() {
 
   <ConfirmDialog
     v-else
-    :title="`Delete ${folder.name}?`"
-    :message="`This permanently deletes the folder and everything in it (${formatBytes(folder.usedBytes)}), and stops sharing it on your network. It can’t be undone.`"
+    :title="`Delete ${folder.name} on ${folder.poolDisplayName}?`"
+    :message="`This permanently deletes ${folder.dataset} and everything in it (${formatBytes(folder.usedBytes)}), and stops sharing it on your network. It can’t be undone.`"
     action-label="Delete folder"
     danger
     :confirm-text="folder.name"
